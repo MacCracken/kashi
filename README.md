@@ -19,7 +19,9 @@ toolchain bump plus a documentation sweep; 1.2.2 fixed a PCF parser
 lookup that wrapped codepoints above U+FFFF; 1.3.0 is the P(-1) hardening
 pass — bounded load cost, safe file reading, stricter BDF, deterministic
 duplicate codepoints, 1,389 test assertions; 1.3.1 is a second hardening
-pass over that code, on cyrius 6.7.24, with faster accessors and loads). The
+pass over that code, on cyrius 6.7.24, with faster accessors and loads;
+1.4.0 draws 135 more codepoints: CP437's pictures ☺ … ▼, marks such as '—',
+'×' and '✓', and aliases for other box-line styles). The
 full surface is documented in [`docs/api/`](docs/api/); stability
 promise is in [`docs/api/README.md`](docs/api/README.md).
 
@@ -36,7 +38,7 @@ kashi exposes **two surfaces** with a hard, file-level boundary
 The freestanding core is the load-bearing piece: a freestanding kernel
 cannot link the Cyrius stdlib, so kashi gives it a pure, single-file
 `include` with no heap, no syscalls, and no sakshi. The agnos kernel
-consumes only that file (integrated at agnos 1.38.0, 2026-05).
+consumes only that file (integrated at agnos 1.37.5, 2026-05).
 
 Each parser module (`src/font_psf.cyr`, `src/font_bdf.cyr`,
 `src/font_pcf.cyr`) is *also* dependency-free — `cyrius vet` reports
@@ -49,35 +51,36 @@ itself only resolves inside this repo.
 
 ## Built-in fonts
 
-All cover the CP437 cells `0x20..0xFF` (224 glyphs) plus two
-kashi-drawn extension cells after them (1.1.0):
+All cover the CP437 cells `0x20..0xFF` (224 glyphs) plus 46
+extension cells after them (1.1.0, 1.4.0):
 
 | id | Constant | Cell | Source |
 |----|----------|------|--------|
 | 0 | `KASHI_FONT_VGA_8X16` | 8×16 | IBM VGA BIOS ROM (PD); same byte table as Linux's `font_8x16.c` |
-| 1 | `KASHI_FONT_CGA_8X8` | 8×8 | Hand-drawn AGNOS-original ASCII low half + Linux PD `font_8x8.c` high half |
+| 1 | `KASHI_FONT_CGA_8X8` | 8×8 | Hand-drawn AGNOS-original ASCII low half + a high half meant to be Linux's PD `font_8x8.c`, 86 of whose 128 cells are not ([issue](docs/development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)) |
 | 2 | `KASHI_FONT_VGA_9X16` | 9×16 | Derived at init from VGA 8×16 + the VGA col-9 replication rule (ADR 0006) |
 
 Each glyph row is one byte for the 8-wide fonts (two bytes for 9×16);
 bit 7 of each byte is the leftmost pixel.
 
-### Unicode text (1.1.0)
+### Unicode text
 
 The core's accessors take a **cell**: `0x20..0xFF` is CP437 (cell `0xE7`
 is 'τ', not 'ç'), and the extension block `KASHI_EXT_FIRST..KASHI_EXT_LAST`
-(`0x100` = U+2026 '…', `0x101` = U+FFFD '�') holds glyphs CP437 has no
-cell for. Unicode text maps to cells through the freestanding core:
+holds glyphs no printable CP437 byte draws: … � ☺ ☻ ♥ ♦ ♣ ♠ • ◘ ○ ◙ ♂ ♀ ♪ ♫
+☼ ► ◄ ↕ ‼ ¶ § ▬ ↨ ↑ ↓ → ← ∟ ↔ ▲ ▼ — – − × ‘ ’ “ ” ● ✓ ✗ ⚠ ³. Unicode text maps to cells through the freestanding core:
 
 | API | |
 |-----|---|
-| `kashi_cp437_from_unicode(cp)` | Cell for codepoint `cp`, or `0` (no built-in glyph): ASCII → itself, the 128 CP437 high-half characters → `0x80..0xFF` (U+00E7 'ç' → `0x87`), U+2302 '⌂' → `0x7F`, U+2026 / U+FFFD → the extension cells; everything else (controls, U+007F DELETE included) → `0`. Allocation-free; call after `kashi_font_init`. |
-| `KASHI_EXT_FIRST` / `KASHI_EXT_LAST` / `KASHI_EXT_COUNT` | The extension block's bounds (`0x100` / `0x101` / `2`). `KASHI_GLYPH_*` and `kashi_font_first` / `_count` still describe the CP437 range only. |
+| `kashi_cp437_from_unicode(cp)` | Cell for codepoint `cp`, or `0` (no built-in glyph): ASCII → itself, the 128 CP437 high-half characters → `0x80..0xFF` (U+00E7 'ç' → `0x87`), U+2302 '⌂' → `0x7F`, the 46 above → the extension cells, 91 aliases → a cell that draws the same thing ('━' as '─', '╭' as '┌', 'μ' as 'µ'); everything else (controls, U+007F DELETE included) → `0`. Allocation-free; call after `kashi_font_init`. |
+| `KASHI_EXT_FIRST` / `KASHI_EXT_LAST` / `KASHI_EXT_COUNT` | The extension block's bounds (`0x100` / `0x12D` / `46`; the last two can rise). `KASHI_GLYPH_*` and `kashi_font_first` / `_count` still describe the CP437 range only. |
 
 The library face's `kashi_font_row` / `_ptr` / `_row_byte` do this mapping
 for you on built-in ids (through 1.0.10 they took the raw cell, so 'ç'
 drew 'τ'). Byte-indexed consumers see no change: every byte of
 `0x20..0xFF` is what 1.0.x shipped. See
-[ADR 0011](docs/adr/0011-unicode-to-cp437-and-extension-glyphs.md).
+[ADR 0011](docs/adr/0011-unicode-to-cp437-and-extension-glyphs.md) and
+[ADR 0013](docs/adr/0013-pictures-marks-and-aliases.md).
 
 Runtime-loaded fonts get ids `≥ KASHI_RT_FONT_BASE` (= 3 as of 1.0.0),
 assigned in load order.
@@ -135,30 +138,39 @@ the matching `include "lib/…"` lines, cyrius 6.6.18's requires block):
 ```toml
 [deps.kashi]
 git     = "https://github.com/MacCracken/kashi.git"
-tag     = "1.3.1"
+tag     = "1.4.0"
 modules = ["dist/kashi.cyr"]
 ```
 
 ```cyrius
 include "lib/kashi.cyr"       # "src/lib.cyr" inside this repo
 
-alloc_init();                 # the library face allocates glyph stores
-kashi_font_init();
+fn main() {
+    alloc_init();                 # the library face allocates glyph stores
+    kashi_font_init();
 
-var id = kashi_load_psf_file("/usr/share/kbd/consolefonts/default8x16.psf");
-if (id < 0) { return 1; }   # 0 - KASHI_EFORMAT / 0 - KASHI_EINVAL
+    var id = kashi_load_psf_file("default8x16.psfu");
+    if (id < 0) { return 1; }     # 0 - KASHI_EFORMAT / 0 - KASHI_EINVAL
 
-# Render 'A' at row 7:
-var bits = kashi_font_row(id, 0x41, 7);
+    # Render 'A' at row 7:
+    var bits = kashi_font_row(id, 0x41, 7);
 
-# Hot path: resolve once via kashi_font_ptr, then load8 in a tight loop.
-var p = kashi_font_ptr(id, 0x41);
-# ... see docs/api/accessors.md ...
+    # Hot path: resolve once via kashi_font_ptr, then load8 in a tight loop.
+    var p = kashi_font_ptr(id, 0x41);
+    # ... see docs/api/accessors.md ...
+    return 0;
+}
+
+var r = main();
+syscall(SYS_EXIT, r);
 ```
+
+The font is kbd's, decompressed first:
+`gunzip -c /usr/share/kbd/consolefonts/default8x16.psfu.gz > default8x16.psfu`.
 
 ## How agnos consumes the freestanding core
 
-agnos's kernel integrated kashi at agnos 1.38.0 (2026-05-28). Its
+agnos's kernel integrated kashi at agnos 1.37.5 (2026-05-28). Its
 `cyrius.cyml`:
 
 ```toml
@@ -169,9 +181,9 @@ modules = ["src/font_data.cyr"]
 
 That block documents the contract. agnos's own `scripts/build.sh` pulls the
 file in, from the sibling checkout or from a clone of its pinned tag. A
-consumer that resolves its deps with `cyrius deps` needs `git` + `tag`
-instead: from cyrius 6.7.6 a path-only entry is refused (see the
-getting-started guide).
+consumer that others or CI must resolve needs `git` + `tag` instead: a
+path-only entry works only where the sibling checkout exists, and `cyrius
+deps --locked` refuses it (see the getting-started guide).
 
 Only `src/font_data.cyr` is `include`d — the entire library face
 (parsers, allocations, file I/O) is invisible to the kernel link.
@@ -187,7 +199,8 @@ cyrius run   src/main.cyr                  # demo: 'A' in both 8-wide built-ins,
 cyrius test                                # unit (src/test.cyr) + integration (tests/*.tcyr)
 cyrius fuzz  tests/kashi.fcyr              # parser fuzz, round-trip oracles, the accessor bounds contract
 cyrius bench tests/kashi.bcyr              # accessor benchmarks
-cyrius vet   src/font_data.cyr             # proves freestanding core has zero deps
+cyrius vet   src/font_data.cyr             # freestanding core: no includes
+cyrius build --no-deps src/font_data.cyr build/core   # ...and no outside calls: must print no "undefined function"
 cyrius distlib                             # regenerate dist/kashi.cyr (tracked; CI fails on drift)
 ```
 
@@ -206,10 +219,11 @@ land unnoticed. See [`docs/guides/getting-started.md`](docs/guides/getting-start
   started, loading [PSF](docs/guides/loading-psf-fonts.md),
   [BDF](docs/guides/loading-bdf-fonts.md),
   [PCF](docs/guides/loading-pcf-fonts.md).
-- [`docs/adr/`](docs/adr/) — 12 architecture decisions, *why* each
+- [`docs/adr/`](docs/adr/) — 13 architecture decisions, *why* each
   major choice (the freestanding split, codepoint addressing,
   wide-glyph rows, BDF / PCF / PSF u-variant scope, the Unicode → CP437
-  map and the extension glyphs, how maps are built and files read).
+  map, the extension glyphs and the aliases, how maps are built and files
+  read).
 - [`docs/architecture/`](docs/architecture/) — non-obvious invariants
   (module-scope `var X[N]` is N u64 slots: the glyph buffers are
   byte-addressed and sized bytes ÷ 8).
@@ -218,8 +232,8 @@ land unnoticed. See [`docs/guides/getting-started.md`](docs/guides/getting-start
   verification tool).
 - [`docs/benchmarks.md`](docs/benchmarks.md) — hot-path numbers and
   the version-over-version trend.
-- [`docs/audit/`](docs/audit/) — five security audits, the latest
-  2026-12-23 (1.3.1); summaries in [`SECURITY.md`](SECURITY.md).
+- [`docs/audit/`](docs/audit/) — six security audits, the latest
+  2026-12-23 (1.4.0); summaries in [`SECURITY.md`](SECURITY.md).
 - [`docs/development/state.md`](docs/development/state.md) — live
   state snapshot.
 - [`CHANGELOG.md`](CHANGELOG.md) — full release history.

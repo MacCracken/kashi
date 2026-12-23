@@ -26,15 +26,24 @@ All four attach functions:
 - **Build the map like a load does** (duplicates: the highest glyph wins;
   a table of only sequences makes every single codepoint miss). See
   [loading.md, Codepoint maps](loading.md#codepoint-maps).
+- **Refuse a table that maps nothing** with `0 - KASHI_EFORMAT`, even when it
+  is well-formed: an empty buffer, only comments or terminators, or only glyph
+  indices the font doesn't have. The font keeps its map. (A PSF whose inline
+  table maps nothing still loads.)
+- **Read a binary table up to its first malformed unit** (bad or cut UTF-8, a
+  surrogate). What came before it is attached and the call returns
+  `KASHI_OK`, so a damaged table can replace a good map with a shorter one.
+  Only the text format is all or nothing.
 - **Reject built-in font IDs** (< `KASHI_RT_FONT_BASE`) with
   `KASHI_EINVAL`. Built-ins carry their own fixed mapping — the
-  freestanding core's `kashi_cp437_from_unicode` (1.1.0, ADR 0011:
-  ASCII, the CP437 repertoire, U+2026 / U+FFFD); attach is
-  runtime-only.
+  freestanding core's
+  [`kashi_cp437_from_unicode`](core.md#kashi_cp437_from_unicodecp)
+  (ASCII, the CP437 repertoire, U+2302, the extension block and the
+  aliases; 361 codepoints since 1.4.0); attach is runtime-only.
 
 Return convention: `KASHI_OK` (0) on success, `0 - <KashiResult>`
 on failure (`KASHI_EINVAL` = 102 for bad args; `KASHI_EFORMAT` =
-103 for malformed input).
+103 for a text table with a syntax error, or any table that maps nothing).
 
 ## Binary attach (raw PSF table bytes)
 
@@ -119,7 +128,7 @@ Rules:
   skipped (matches the binary path's `if (glyph < count)` guard).
 - Lines end in LF or CRLF (CRLF since 1.3.1; it used to fail the attach).
   One CR directly before the LF, or before the end of the text, belongs to
-  the line end. A CR anywhere else is still malformed.
+  the line end. A CR anywhere else outside a comment is still malformed.
 - Several lines may name the same glyph.
 - **Not read**, though the kbd tools write or take them. A line that uses
   one makes the whole attach `0 - KASHI_EFORMAT`, and the font keeps the

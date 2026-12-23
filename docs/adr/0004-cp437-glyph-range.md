@@ -5,12 +5,13 @@
 **Refines**: [ADR 0001](0001-freestanding-font-data-core.md) (widens the
 freestanding addressing range)
 **Superseded in part by**: [ADR 0007](0007-cga-high-half-from-linux-pd.md)
+(0.5.2) — the CGA 8×8 high half this ADR leaves blank was filled then, meant
+to be the Linux PD `font_8x8.c` (86 cells are not, see ADR 0007's status);
+the text below records the decision as made.
 **Storage re-sized**: 1.1.1 — `var X[N]` counts u64 slots and the 8× reservation is gone ([architecture note 001](../architecture/001-module-scope-var-array-byte-addressing.md)); the sizes below are as decided.
-(0.5.2) — the CGA 8×8 high half this ADR leaves blank was filled from the
-Linux PD `font_8x8.c`; the text below records the decision as made.
 **Extended by**: [ADR 0011](0011-unicode-to-cp437-and-extension-glyphs.md)
-(1.1.0) — an extension block of two kashi-drawn cells (`0x100` U+2026, `0x101`
-U+FFFD) now follows `0xFF`, reachable only through `kashi_cp437_from_unicode`;
+(1.1.0) and [ADR 0013](0013-pictures-marks-and-aliases.md) (1.4.0) — an extension block (46 cells since 1.4.0)
+follows `0xFF`, reachable only through `kashi_cp437_from_unicode`;
 `KASHI_GLYPH_FIRST` / `LAST` / `COUNT` and every byte of `0x20..0xFF` are unchanged.
 
 ## Context

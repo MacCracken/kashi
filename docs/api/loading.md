@@ -29,8 +29,9 @@ if (id < 0) {
 ## Format-specific load functions
 
 Each `kashi_load_<fmt>` parses bytes already in memory; each
-`kashi_load_<fmt>_file` reads a path into a capped buffer and
-delegates to its in-memory sibling.
+`kashi_load_<fmt>_file` reads a whole file of at most its cap
+(see [Reading font files](#reading-font-files)) and delegates to its
+in-memory sibling.
 
 ### `kashi_load_psf(buf, len)` + `kashi_load_psf_file(path)`
 
@@ -44,17 +45,22 @@ header, geometry, glyph count, and total length; copies glyph bytes
 into an owned store; builds the codepoint→glyph map from the inline
 Unicode table if present (else identity-index fallback). Sequence
 (ligature) entries are also harvested (see `kashi_font_seq_glyph`
-in [`accessors.md`](accessors.md)). How the maps are built is under
+in [`accessors.md`](accessors.md)). A malformed or cut Unicode table does
+not fail the load: the map holds what came before the bad unit, and every
+other codepoint misses. How the maps are built is under
 [Codepoint maps](#codepoint-maps) below.
 
 - **File-size cap**: `kashi_load_psf_file` takes a regular file of at
   most **256 KiB**; see [Reading font files](#reading-font-files).
+- **Raw PSF only**: kbd and most distributions install `.psf.gz` /
+  `.psfu.gz`; decompress it first (`gunzip`). A compressed file is
+  `0 - KASHI_EFORMAT`.
 - **Width**: 1..32 (PSF1 is always 8; PSF2 can be wider, per
   [ADR 0005](../adr/0005-wide-glyph-and-ligatures.md)).
 - **Detailed walkthrough**: [`docs/guides/loading-psf-fonts.md`](../guides/loading-psf-fonts.md).
 
 ```cyrius
-var id = kashi_load_psf_file("/usr/share/kbd/consolefonts/default8x16.psf");
+var id = kashi_load_psf_file("/path/default8x16.psfu");   # decompressed
 if (id < 0) { return 1; }
 # Render 'A' at row 7:
 var bits = kashi_font_row(id, 0x41, 7);
@@ -260,7 +266,6 @@ kashi cannot see either (audit 2026-12-23, L2):
   in a future release would be a breaking change for any user near
   the limit, so they will only ever raise. Since 1.3.0 a file over its cap
   is refused, not truncated.
-- The PSF file cap (256 KiB) is an internal constant in `lib.cyr`
-  (the literal `262144` in `kashi_load_psf_file` / the
-  `KASHI_TAB_FILE_CAP` value used by the attach paths). The same
-  256 KiB value covers both. Not currently exported.
+- The PSF file cap (256 KiB) has no exported name: it is the literal
+  `262144` in `kashi_load_psf_file`. The attach calls' cap has the same
+  value and is exported as `KASHI_TAB_FILE_CAP`.

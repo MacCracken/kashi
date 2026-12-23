@@ -11,7 +11,7 @@
 #   cyrius build docs/examples/glyph_sheet.cyr build/glyph_sheet
 #   ./build/glyph_sheet | sha256sum
 #
-# Output: 678 lines. First the CP437 range of each font in turn — 672 lines
+# Output: 810 lines. First the CP437 range of each font in turn — 672 lines
 # (3 fonts x 224 glyphs, 0x20..0xFF), each
 #
 #   f<id> <cp>: <row0><row1>...<row15>
@@ -21,14 +21,14 @@
 #
 #   f00 41: 000010386cc6c6fec6c6c6c600000000
 #
-# Then the extension block (1.1.0, ADR 0011) — 6 lines (3 fonts x 2 cells),
+# Then the extension block (ADR 0011, 0013) — 138 lines (3 fonts x 46 cells),
 # in the same shape with the cell as three hex digits:
 #
 #   f00 100: 00000000000000000000dbdb00000000      (U+2026 '…' in VGA 8x16)
 #
 # The extension lines come LAST on purpose: lines 1..672 are byte-identical
-# to the 1.0.x sheet, so `head -672` of a 1.1 sheet still hashes to the 1.0.x
-# pin (b68ca4d9…) — the proof that the CP437 range did not move.
+# to the 1.0.x sheet, so `head -672` of any later sheet still hashes to the
+# 1.0.x pin (b68ca4d9…) — the proof that the CP437 range did not move.
 #
 # ⚠ THIS FORMAT IS LOAD-BEARING. CI (ci.yml "Glyph sheet pin") runs this
 # program and compares the sha256 of its output with

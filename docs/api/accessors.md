@@ -18,16 +18,18 @@ library-face registry. `cp` is a **Unicode codepoint** for every font:
 
 - **Built-in fonts** map it to a cell with
   [`kashi_cp437_from_unicode`](core.md#kashi_cp437_from_unicodecp) —
-  ASCII, the CP437 repertoire (U+00E7 'ç', U+2500 '─', …), U+2302 '⌂'
-  and the extension glyphs U+2026 '…' / U+FFFD '�' resolve; anything
-  else is unmapped. ⚠ Through 1.0.10 a built-in read `cp` as the CP437
+  ASCII, the CP437 repertoire (U+00E7 'ç', U+2500 '─', …), U+2302 '⌂',
+  the [extension block](core.md#the-extension-block) ('…', '—', '→', '✓' and
+  others) and the [aliases](core.md#aliases) resolve; anything else is
+  unmapped. ⚠ Through 1.0.10 a built-in read `cp` as the CP437
   **cell**, so U+00E7 'ç' drew cell `0xE7` 'τ' and box-drawing
   codepoints drew nothing — fixed in 1.1.0. If you were passing CP437
   bytes here on purpose, call the core's `kashi_glyph_*` instead: they
   take the cell, unchanged.
-- **Runtime fonts** resolve it via the font's codepoint→glyph map
-  (built at load time or by attach) or fall back to identity for fonts
-  with no Unicode table at all (e.g., raw `kashi_register_font`). A font
+- **Runtime fonts** resolve it via the font's own codepoint→glyph map
+  (built at load time or by attach), or by identity if the font has no
+  Unicode table at all (e.g., raw `kashi_register_font`). kashi's aliases
+  don't apply to them: a font with a table answers only what it lists. A font
   that carries a table is addressed by it even if the table maps no single
   codepoint: every codepoint then misses (1.3.0; it used to fall back to
   identity). When a table lists a codepoint for several glyphs, the
@@ -103,7 +105,8 @@ Added in 0.5.0 ([ADR 0005](../adr/0005-wide-glyph-and-ligatures.md)).
 
 ```cyrius
 # Render a wide-glyph row.
-var stride = kashi_rt_font_stride(id);
+var stride = kashi_font_stride(id);                                    # built-in ids
+if (id >= KASHI_RT_FONT_BASE) { stride = kashi_rt_font_stride(id); }   # runtime ids
 var bi = 0;
 while (bi < stride) {
     var b = kashi_font_row_byte(id, cp, row, bi);

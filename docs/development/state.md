@@ -1,13 +1,32 @@
 # kashi — Current State
 
-> **Last refresh**: 2026-12-23 (**1.3.1** — a second hardening pass, audit
-> 2026-12-23; cyrius 6.7.24) |
+> **Last refresh**: 2026-12-23 (**1.4.0** — 44 more glyphs and 91 aliases;
+> cyrius 6.7.24) |
 > **Refresh cadence**: bumped every release.
 >
 > CLAUDE.md is preferences/process/procedures (durable); this file is
 > **state** (volatile).
 
 ## Version
+
+**1.4.0** — Minor: Unicode coverage
+([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)). No symbol or
+signature changed; no glyph that existed changed.
+- **Glyphs.** 44 more extension cells in each built-in font: CP437's 31
+  pictures (☺ … ▼) and 13 marks (— – − × ‘ ’ “ ” ● ✓ ✗ ⚠ ³).
+- **Map.** 361 codepoints resolve (was 226), 91 of them aliases. No codepoint
+  past ASCII answers a printable ASCII cell.
+- **Audit.** No bug in the shipped code; one helper that trusted its caller,
+  and eight test gaps, all closed
+  ([record](../audit/2026-12-23-audit-1.4.0.md)).
+- **Tests.** **1,831** assertions in ten files (was 1,785). The glyph-sheet
+  pin is `b71bd8d8…`.
+- **Cost.** `kashi_font_init` @@INITD@@; ASCII and the high half look up as
+  before. A program that links only the core grows by 5,240 B of code and
+  2,464 B of memory. Library 137,184 → 145,376 B, demo 33,464 → 37,560 B.
+- **Open.** The 8×8 font's high half is not Linux's `font_8x8.c`
+  ([issue](issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)); it waits
+  for a decision.
 
 **1.3.1** — Patch: cyrius 6.7.24, test-only stdlib modules apart, and a
 second P(-1) pass, over what 1.3.0 rewrote
@@ -291,12 +310,14 @@ out-of-scope; none are booked.
 
 - **Freestanding font-data core** — `src/font_data.cyr`. NO stdlib
   (`cyrius vet` → "no dependencies"). Cells `0x20..0xFF` (full CP437,
-  224 slots) + the extension block `0x100..0x101` ('…', '�'; 1.1.0).
+  224 slots) + the extension block `0x100..0x12D` ('…', '�' since 1.1.0;
+  CP437's pictures and 13 marks since 1.4.0).
   Three built-in fonts:
   - `KASHI_FONT_VGA_8X16` (id 0) — IBM VGA BIOS 8×16, 224 glyphs (full
     CP437; PD source = Linux's `font_8x16.c`).
   - `KASHI_FONT_CGA_8X8` (id 1) — dual-sourced 8×8 (hand-drawn AGNOS
-    original for `0x20..0x7F`; Linux PD `font_8x8.c` for `0x80..0xFF`).
+    original for `0x20..0x7F`; `0x80..0xFF` meant to be Linux's PD
+    `font_8x8.c`, 86 cells of which are not).
   - `KASHI_FONT_VGA_9X16` (id 2) — VGA 9×16 derived at init from
     `KASHI_FONT_VGA_8X16` + the VGA col-9 replication rule.
   - Accessors: `kashi_font_init`, `kashi_font_is_ready`,
@@ -304,8 +325,8 @@ out-of-scope; none are booked.
     `kashi_glyph_ptr`, `kashi_font_{width,height,first,count,stride}`,
     `kashi_glyph_encoded`. All bounds-safe for the full `i64` input
     domain.
-  - **Unicode → cell** (1.1.0, ADR 0011): `kashi_cp437_from_unicode` —
-    226 mapped codepoints, everything else 0; `KASHI_EXT_FIRST` /
+  - **Unicode → cell** (ADR 0011, ADR 0013): `kashi_cp437_from_unicode` —
+    361 mapped codepoints, everything else 0; `KASHI_EXT_FIRST` /
     `_LAST` / `_COUNT`.
 - **PSF parser** — `src/font_psf.cyr` (heapless). `kashi_psf_parse`
   validates PSF1/PSF2 headers; `kashi_psf_uni_token` decodes the
@@ -352,8 +373,8 @@ out-of-scope; none are booked.
     `kashi_set_active_font` / `kashi_active_font`.
   - Scope: width 1–32 (multi-byte rows up to 4 bytes/row).
 - **Published bundle** — `dist/kashi.cyr` + `dist/kashi.deps`
-  (`cyrius distlib` over the `[lib]` modules; 3,848 lines as distlib
-  reports them, 3,874 by `wc -l`; 4,001 / 4,026 at 1.3.0). Tracked and
+  (`cyrius distlib` over the `[lib]` modules; 4,109 lines as distlib
+  reports them, 4,135 by `wc -l`; 3,848 / 3,874 at 1.3.1). Tracked and
   released since 1.0.10; what a consumer declares as
   `modules = ["dist/kashi.cyr"]`. CI fails on drift. Since 1.1.1 (cyrius
   6.6.18's distlib) it opens with a requires block, and the sidecar names
@@ -362,17 +383,18 @@ out-of-scope; none are booked.
 - **Demo** — `src/main.cyr`, renders 'A' in both 8-wide built-in fonts,
   then '…' and '�' through `kashi_cp437_from_unicode`.
 - **Example / gate** — `docs/examples/glyph_sheet.cyr`, every built-in
-  glyph as hex (672 CP437 lines, then the 6 extension lines); sha256
-  pinned in `docs/examples/glyph_sheet.sha256` (`5544d63f…` since 1.1.0;
-  the first 672 lines still hash to the 1.0.x pin `b68ca4d9…`) and
+  glyph as hex (672 CP437 lines, then the 138 extension lines); sha256
+  pinned in `docs/examples/glyph_sheet.sha256` (`b71bd8d8…` since 1.4.0,
+  `5544d63f…` from 1.1.0 to 1.3.1; the first 672 lines still hash to the
+  1.0.x pin `b68ca4d9…`) and
   checked in CI.
 
 ## What's booked (not built — future)
 
 [`roadmap.md`](roadmap.md) holds the milestones. The hardening line (1.3.x)
 is done.
-- **1.4.x — Unicode coverage:** more extension glyphs and aliases, when a
-  consumer names a glyph.
+- **1.4.x — More Unicode coverage:** superscripts and subscripts, block
+  elements, real heavy lines, when a consumer names a glyph.
 - **1.5.x — Loader breadth:** BDF lenient-BBX, PCF per-glyph metrics,
   streaming loads, and the rest of the kbd text-table format, when a
   consumer's font won't load.
@@ -383,8 +405,8 @@ is done.
 ## Build & size
 
 - Library build (`cyrius build src/lib.cyr build/kashi`): clean,
-  **137,184 B**.
-- Demo (`CYRIUS_DCE=1 cyrius build src/main.cyr`): **33,464 B**.
+  **145,376 B**.
+- Demo (`CYRIUS_DCE=1 cyrius build src/main.cyr`): **37,560 B**.
 - History, library / demo:
 
   | Release | cyrius | Library | Demo |
@@ -394,7 +416,11 @@ is done.
   | 1.2.0 – 1.2.2 | 6.7.9, 6.7.18 | 199,968 | 56,816 |
   | 1.3.0 | 6.7.18 | 204,088 | 56,840 |
   | 1.3.0's source | 6.7.24 | 162,496 | 33,456 |
-  | **1.3.1** | 6.7.24 | **137,184** | **33,464** |
+  | 1.3.1 | 6.7.24 | 137,184 | 33,464 |
+  | **1.4.0** | 6.7.24 | **145,376** | **37,560** |
+
+  File sizes move in steps of 4,096 B, so 1.4.0's 5,240 B of new code shows
+  as 8,192 and 4,096.
 
   Most of 1.3.1's drop is the toolchain. From 6.7.20 zero-filled globals are
   no longer written to the file, and DCE drops more unused data.
@@ -403,32 +429,34 @@ is done.
 - 1.1.1's two steps, separately: the toolchain (6.6.6 → 6.6.20, no source
   change) grew the library +25,872 B and the demo +1,304 B — stdlib
   growth; the storage fix then took **−88,576 B** off each. The core's
-  module-scope storage is now 13,696 B: the three glyph buffers'
-  12,656 B, exactly the bytes used (were 101,248 B), the 1 KiB reverse
-  index, two 8-byte scalars, 8 B of alignment. A cyrius below 6.7.20
+  module-scope storage was then 13,696 B: the three glyph buffers'
+  12,656 B, exactly the bytes used (were 101,248 B; 15,120 B since 1.4.0),
+  the 1 KiB reverse index, two 8-byte scalars, 8 B of alignment. A cyrius below 6.7.20
   writes it into the file as zeros; from 6.7.20 it is memory only
   (architecture note 001).
 
 ## Tests
 
-- `src/test.cyr` — 474 assertions (incl. the 13 audit regression
+- `src/test.cyr` — 488 assertions (incl. the 13 audit regression
   assertions added in 0.8.0 for findings F1, F2, F3, F5, F6, F7, F8,
   F9; F4 was cosmetic; 1.1.0 added the extension-glyph fidelity bytes,
   a Unicode spot group, and moved the out-of-range probes from `0x100`
   to `KASHI_EXT_LAST + 1`; 1.1.1 replaced the fset guard's two padding
   probes with one whole-core checksum and added the 7-assertion
   "storage" group; 1.2.2 added the 10-assertion "pcf cp_to_idx" group;
-  1.3.1 made three tests able to fail for the reason they name, +10).
+  1.3.1 made three tests able to fail for the reason they name, +10;
+  1.4.0 added the 9×16 derivation's range).
   **0 failed.** A bare `cyrius test` runs it first
   (6.6.17+); on the 6.6.6 pin, through 1.1.0, it needed
   `cyrius test src/test.cyr`, and CI ran it as its own step from 1.1.0
   (never before).
-- `tests/kashi.tcyr` — 145 assertions (structural invariants for all
+- `tests/kashi.tcyr` — 177 assertions (structural invariants for all
   three built-ins incl. the 9×16 stride-2 group added in 1.0.10; 1.1.0's
   Unicode groups: the full CP437 round trip against the suite's own
   codec copy, the reverse index's order (codepoints strictly ascending)
   and its byte identity across a re-init, a sweep of all of
-  U+0000..U+10FFFF (exactly 226 map),
+  U+0000..U+10FFFF (exactly 361 map, each to the cell the suite's own
+  table names, 1.4.0),
   the 0x7F rule, the extension glyphs' rows in all three fonts, extension
   bounds, the library face on built-ins across 224 cells × 3 fonts, and
   FNV-1a proof that `0x20..0xFF` is byte-for-byte 1.0.10; PSF + BDF + PCF
@@ -447,21 +475,24 @@ is done.
     `tests/pcf_rules.tcyr`, 127: what each parser must refuse;
   - `tests/api_rules.tcyr`, 81: the registry, attach and accessor
     argument rules, and the text-table grammar.
-- **1,785 assertions total, 0 failed** (ten files, one bare `cyrius
+- **1,831 assertions total, 0 failed** (ten files, one bare `cyrius
   test`; also under `CYRIUS_POISON=1` and under qemu-aarch64, both in CI).
-- `tests/kashi.fcyr` — the core-accessor bounds contract (three canned
-  seeds + 200,000 random `(font, ch, row)` triples across small (9-bit
-  cells, so the extension is reached), full-width i64 and near-edge
-  shapes; eight distinct failure codes), the Unicode → cell contract
-  (1.1.0: 100,000 `(cp, font, row)` triples, codes 9–11 — only 0 or an
-  encoded cell, ASCII identity, library face == core of the mapped cell),
-  the PSF parser (4000 rounds), the BDF parser (2000 rounds), the PCF
-  parser (1500 rounds; since 1.2.2 a cp above U+FFFF must miss, code 11),
-  and the text-tab parser (1000 rounds across
-  random / template / mutated / truncated picks). No crashes; all
-  accept-paths bounds-safe. Mutation-tested in 1.0.10. 1.3.0 added the
-  round-trip oracles; since 1.3.1 it fails if its guard page cannot be set
-  up.
+- `tests/kashi.fcyr`, the fuzz harness. No crashes; every accept path is
+  bounds-safe:
+  - the core accessors' bounds contract: three canned seeds + 200,000 random
+    `(font, ch, row, byte)` inputs, small (9-bit cells, so the extension is
+    reached), full-width i64 and near-edge; codes 2 – 10;
+  - the Unicode → cell contract (1.1.0): 100,000 rounds, codes 11 – 14. Only
+    0 or an encoded cell, ASCII identity, no printable ASCII cell for
+    anything else (1.4.0), library face == core of the mapped cell, any
+    index count;
+  - the PSF token decoder (50,000 rounds), the PSF (4,000), BDF (6,000) and
+    PCF (5,000; a cp above U+FFFF must miss, code 104) parsers, text tables
+    (3,000), and the unified accessors (500,000);
+  - round-trip oracles since 1.3.0: 600 PSF, 1,000 BDF and 1,500 PCF fonts and
+    1,000 text tables whose every answer is checked.
+
+  Since 1.3.1 it fails if its guard page cannot be set up.
 - `tests/kashi.bcyr` — see `docs/benchmarks.md`; the core hot path was
   unchanged source-side from 0.4.0 to 1.3.0, and ~12 % faster toolchain-side
   since 1.0.0 (cyrius 6.0.3 → 6.6.6). 1.1.0 adds three Unicode benches
@@ -473,7 +504,7 @@ is done.
   1.2.1: flat, every row within ±0.9 % of 1.2.0 on 6.7.9. 1.2.2: flat,
   every row within ±2.6 % of 1.2.1. 1.3.1:
   `glyph_row` −80 %, `font_row_builtin` −67 %, `load_psf2_512` −55 %
-  against 1.3.0 (nine interleaved rounds).
+  against 1.3.0 (nine interleaved rounds). 1.4.0: @@BENCHS@@
 - Glyph-sheet pin — `docs/examples/glyph_sheet.sha256`, checked in CI.
 
 ## Cleanliness (P(-1) gates)
@@ -497,17 +528,21 @@ is done.
 - `cyrius vet src/lib.cyr` — 4 deps (the four files it includes: core,
   psf, bdf, pcf), 0 untrusted, 0 missing. The 0.7.2 attach APIs and the text-tab parser are
   inline in lib.cyr (no new dependency module).
-- **Security audits** — five records in [`docs/audit/`](../audit/), the
-  latest [2026-12-23](../audit/2026-12-23-audit.md) (57 findings, over
+- **Security audits** — six records in [`docs/audit/`](../audit/), the
+  latest [2026-12-23](../audit/2026-12-23-audit-1.4.0.md) (over what 1.4.0 added),
+  [2026-12-23](../audit/2026-12-23-audit.md) (57 findings, over
   1.3.0) and [2026-10-30](../audit/2026-10-30-audit.md) (34 findings, over
   1.2.2). [`SECURITY.md`](../../SECURITY.md) keeps the trail.
 
 ## Glyph fidelity
 
 Built-in tables diffed byte-for-byte against agnos's source — **0
-mismatches**. The two extension glyphs (1.1.0) are kashi-drawn, not from
-any ROM; their rows are pinned in `src/test.cyr` / `tests/kashi.tcyr` and
-drawn in ADR 0011. Runtime-loaded fonts (PSF / BDF / PCF) carry their own
+mismatches**. In the extension block, CP437's 31 pictures are Linux's bytes
+in both sizes (compared with a fresh download, 1.4.0). '…', '�' and the 13
+marks are kashi-drawn, not from any ROM; their rows are pinned in
+`src/test.cyr` / `tests/kashi.tcyr` and drawn in ADR 0011 and ADR 0013. The
+8×8 high half is not the table its documentation names: see the
+[issue](issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md). Runtime-loaded fonts (PSF / BDF / PCF) carry their own
 glyphs from the source; kashi exercises round-trips on small
 synthetic buffers in `src/test.cyr` and `tests/kashi.tcyr`.
 
@@ -534,22 +569,24 @@ No git deps. Two stdlib lists in `cyrius.cyml` since 1.3.1:
 
 ## Consumers
 
-All six take the **freestanding core** (`modules = ["src/font_data.cyr"]`,
-vendored as `lib/kashi_font_data.cyr`); none calls a runtime loader. Pins
+All seven take the **freestanding core** (thoth copies the file; the others
+declare `modules = ["src/font_data.cyr"]`, vendored as
+`lib/kashi_font_data.cyr`); none calls a runtime loader. Pins
 and calls re-read 2026-12-23 in `~/Repos`:
 
 | Consumer | kashi | their cyrius | notes |
 |---|---|---|---|
-| **agnos** 1.58.2 (kernel) | `path` only; `KASHI_REF` 1.3.0 in `scripts/{build,test,bench}.sh` | 6.7.24 | Its build script inlines `src/font_data.cyr` from the sibling checkout, or from a clone of `KASHI_REF`. `fb_console.cyr` renders via `kashi_glyph_ptr` + `load8`; `gpu.cyr` via `kashi_glyph_row`. |
+| **agnos** 1.58.2 (kernel) | `path` only; `KASHI_REF` 1.3.0 in `scripts/{build,test,bench}.sh` | 6.7.24 | Its build script inlines `src/font_data.cyr` from the sibling checkout, or from a clone of `KASHI_REF`. `fb_console.cyr` decodes UTF-8 and maps it through `kashi_cp437_from_unicode` since 1.57.18 ('�' where there is no glyph), and renders via `kashi_glyph_ptr` + `load8`; `gpu.cyr` via `kashi_glyph_row`. |
 | aethersafha 0.18.3 | 1.3.0 | 6.7.24 | Maps text through `kashi_cp437_from_unicode`. |
-| dhancha 0.12.0 | 1.3.0 | 6.7.18 | Default face for `dh_draw_text`. Maps through `kashi_cp437_from_unicode`. ⚠ `src/surface.cyr:402` calls `kashi_font_init()` on every draw (~16 µs); a `kashi_font_is_ready()` guard, as on its line 278, would make that once. |
+| dhancha 0.12.0 | 1.3.0 | 6.7.18 | Default face for `dh_draw_text`. Maps through `kashi_cp437_from_unicode`. ⚠ `src/surface.cyr:402` calls `kashi_font_init()` on every draw (~21 µs with the kashi and cyrius it pins); a `kashi_font_is_ready()` guard, as on its line 278, would make that once. |
 | crab 0.11.4 | 1.3.0 | 6.7.18 | |
 | jalwa 1.5.2 | 1.3.0 | 6.7.18 | |
 | puka 0.7.3 | 1.3.0 | 6.7.18 | Maps its scalars through `kashi_cp437_from_unicode` now. |
+| thoth 0.63.2 | 1.3.0, vendored | 6.7.24 | `src/vendor/kashi.cyr`, copied by `scripts/sync-kashi.sh`. Folds text through tables of its own. |
 
-The desktop-stack four carry a manifest note to switch to
-`modules = ["dist/kashi.cyr"]` the day they need runtime loading — which
-resolves only from 1.0.10 on. 1.0.9 and 1.0.10 are data-identical to
+aethersafha, dhancha and crab carry a manifest note, and puka its ADR 0004, to
+switch to `modules = ["dist/kashi.cyr"]` the day they need runtime loading —
+which resolves only from 1.0.10 on. 1.0.9 and 1.0.10 are data-identical to
 1.0.6–1.0.8, so no consumer needs to move for correctness.
 
 **1.1.0 for consumers** — nothing changes for a byte-indexed consumer
@@ -594,7 +631,8 @@ stamp. A consumer on any 6.6.x pin compiles the same core as before. The
 6.7.9 pin is kashi's own build. ⚠ When a consumer moves its *own* pin to
 6.7.6 or later, `[deps.kashi]` changes meaning. A `path` beside `git` /
 `tag` (crab) is used only under `--local`; a default build builds the tag.
-A `path`-only entry (agnos) is refused by name.
+A `path`-only entry (agnos) works where the sibling checkout exists;
+`cyrius deps --locked` refuses it.
 
 **1.3.1 for consumers** — nothing to change. Every symbol of
 `src/font_data.cyr` answers as 1.3.0's does (compared over millions of
@@ -603,3 +641,22 @@ consumer's pin. What moves is speed: a `kashi_glyph_row` call took 18 ns in
 1.3.0 on cyrius 6.7.18, 10 ns with the same source on 6.7.24, and takes 4 ns
 in 1.3.1. `dist/kashi.cyr` still builds from cyrius 6.6.3 on (6.6.5 for
 Windows).
+
+**1.4.0 for consumers** — nothing to change in how kashi is called: text
+mapped through `kashi_cp437_from_unicode` draws the new glyphs by itself. Each
+consumer's text and render suites were run against 1.3.1's core and 1.4.0's in
+scratch copies.
+- **Six assertions state old answers** and need an edit at the pin move: four
+  in aethersafha ('—' as a blank cell), one in dhancha (128 codepoints reach
+  the high cells; 210 now) and one in thoth (its console fold replaces nothing
+  the font has). thoth's `scripts/live/agnosguest.py` also stops on the new
+  cells. The CHANGELOG names each line and its edit.
+- **agnos** takes `../kashi` as it stands, so a local build has the new font
+  already; its image headroom goes 683,768 → 676,056 B. `KASHI_REF` still says
+  1.3.0.
+- **Approval prompts** (agnoshi `src/approval.cyr`, `src/sanitize.cyr`; thoth
+  `src/gate.cyr`) print non-ASCII text unmarked. In agnoshi's, '−' and '’' now
+  draw where the agnos console showed '�' and puka a blank, 1 or 2 pixels from
+  '-' and `'`, as on any other terminal. thoth's own console fold already
+  writes them as '-' and `'` on agnos, until it drops those entries. The fix
+  belongs in those programs: mark or refuse non-ASCII text (`SECURITY.md`).

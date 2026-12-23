@@ -70,13 +70,18 @@ fn test_glyph_row_byte() {
 # 1.3.1 wrote the row accessors flat: each font's height and stride are
 # literals in them as well as in kashi_font_height / kashi_font_stride. For
 # every built-in id the two must agree, so a font added to one place only
-# fails here instead of drawing blank.
+# fails here instead of drawing blank. The other metadata is checked for
+# every id too (1.4.0): nothing else would notice a font missing from
+# kashi_font_width, _first or _count.
 fn test_rows_match_metadata() {
     test_group("rows match the metadata");
     var id = 0;
     while (id < KASHI_RT_FONT_BASE) {
         var h = kashi_font_height(id);
         var stride = kashi_font_stride(id);
+        assert_eq(stride, (kashi_font_width(id) + 7) / 8, "stride is the width in whole bytes");
+        assert_eq(kashi_font_first(id), KASHI_GLYPH_FIRST, "first is the first CP437 cell");
+        assert_eq(kashi_font_count(id), KASHI_GLYPH_COUNT, "count is the CP437 count");
         var bad = 0;
         var ink = 0;
         var ch = KASHI_GLYPH_FIRST;
@@ -95,11 +100,14 @@ fn test_rows_match_metadata() {
                 if (kashi_glyph_row_byte(id, ch, row, stride) != 0) { bad = bad + 1; }
                 row = row + 1;
             }
-            # One row past the glyph is the next glyph's first row in memory.
+            # One row past the glyph is the next glyph's first row in memory,
+            # and row -1 the last row of the one before.
             if (kashi_glyph_row(id, ch, h) != 0) { bad = bad + 1; }
+            if (kashi_glyph_row(id, ch, 0 - 1) != 0) { bad = bad + 1; }
             var past = 0;
             while (past < stride) {
                 if (kashi_glyph_row_byte(id, ch, h, past) != 0) { bad = bad + 1; }
+                if (kashi_glyph_row_byte(id, ch, 0 - 1, past) != 0) { bad = bad + 1; }
                 past = past + 1;
             }
             ch = ch + 1;
@@ -122,10 +130,11 @@ fn test_encoded_gate() {
     assert_eq(kashi_glyph_encoded(0x80), 1, "0x80 encoded (CP437)");
     assert_eq(kashi_glyph_encoded(0xFF), 1, "0xFF encoded (last CP437)");
     # 1.1.0 (ADR 0011): the extension block follows 0xFF directly; the
-    # out-of-range bound moved from 0x100 to KASHI_EXT_LAST + 1 (0x102).
+    # out-of-range bound moved from 0x100 to KASHI_EXT_LAST + 1 (0x12E since
+    # 1.4.0, ADR 0013).
     assert_eq(kashi_glyph_encoded(KASHI_EXT_FIRST), 1, "0x100 encoded (ext: U+2026)");
-    assert_eq(kashi_glyph_encoded(KASHI_EXT_LAST), 1, "0x101 encoded (ext: U+FFFD)");
-    assert_eq(kashi_glyph_encoded(KASHI_EXT_LAST + 1), 0, "0x102 not encoded");
+    assert_eq(kashi_glyph_encoded(KASHI_EXT_LAST), 1, "0x12D encoded (last ext cell)");
+    assert_eq(kashi_glyph_encoded(0x12E), 0, "0x12E not encoded");
     assert_eq(kashi_glyph_encoded(0), 0, "NUL not encoded");
     return 0;
 }
@@ -225,9 +234,9 @@ fn test_cga_8x8_bytes() {
     assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, 0x5F, 0), 0x00, "cga _ row0");
     assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, 0x5F, 7), 0xFF, "cga _ row7");
 
-    # CGA high-half (0x80..0xFF) populated in 0.5.2 from Linux's PD
-    # font_8x8.c (ADR 0007 — dual-source CGA: hand-drawn AGNOS low half +
-    # IBM PD high half). Spot-check the geometric box-drawing glyphs to
+    # CGA high-half (0x80..0xFF) populated in 0.5.2, meant to be Linux's PD
+    # font_8x8.c (ADR 0007; 86 cells are not, the ones read here are).
+    # Spot-check the geometric box-drawing glyphs to
     # lock the transcription against the source.
     # 0xDB '█' full block — every row 0xFF.
     assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, 0xDB, 0), 0xFF, "cga 0xDB block r0");
@@ -427,7 +436,7 @@ fn _t_fnv(h, p, n) {
     return h;
 }
 
-# Bytes each built-in glyph buffer USES: 226 cells (CP437 + the extension
+# Bytes each built-in glyph buffer USES: 270 cells (CP437 + the extension
 # block) x rows x stride.
 fn _t_used16() { return (KASHI_GLYPH_COUNT + KASHI_EXT_COUNT) * 16; }
 fn _t_used8() { return (KASHI_GLYPH_COUNT + KASHI_EXT_COUNT) * 8; }
@@ -465,6 +474,8 @@ fn test_fset_guard() {
     test_group("fset guard");
     var ones = 0xFFFFFFFFFFFFFFFF;
     var core_before = _t_core_fnv();
+    var ext16 = kashi_glyph_row(KASHI_FONT_VGA_8X16, KASHI_EXT_LAST, 0);
+    var ext8 = kashi_glyph_row(KASHI_FONT_CGA_8X8, KASHI_EXT_LAST, 7);
     # Below FIRST (0x20) and past the last EXTENSION cell (KASHI_EXT_LAST + 1
     # since 1.1.0 — 0x100 is a real cell now), both fonts.
     kashi_fset16(0x1F, ones, ones);
@@ -472,6 +483,9 @@ fn test_fset_guard() {
     kashi_fset16(0 - 1, ones, ones);
     kashi_fset8(0x1F, ones);
     kashi_fset8(KASHI_EXT_LAST + 1, ones);
+    # One cell further (1.4.0): with an odd number of cells kashi_font8 ends
+    # 8 bytes short of its neighbour, and the write above lands in the gap.
+    kashi_fset8(KASHI_EXT_LAST + 2, ones);
     kashi_fset8(0 - 1, ones);
     # In-range glyphs unchanged: space blank, 'A' row, DEL triangle base,
     # and the extension cell right before the rejected one.
@@ -479,8 +493,8 @@ fn test_fset_guard() {
     assert_eq(kashi_glyph_row(KASHI_FONT_VGA_8X16, 0x41, 7), 0xFE, "guard: vga A intact");
     assert_eq(kashi_glyph_row(KASHI_FONT_VGA_8X16, 0x7F, 10), 0xFE, "guard: vga DEL intact");
     assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, 0x41, 4), 0xFE, "guard: cga A intact");
-    assert_eq(kashi_glyph_row(KASHI_FONT_VGA_8X16, KASHI_EXT_LAST, 0), 0x00, "guard: vga ext U+FFFD r0 intact");
-    assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, KASHI_EXT_LAST, 7), 0x00, "guard: cga ext U+FFFD r7 intact");
+    assert_eq(kashi_glyph_row(KASHI_FONT_VGA_8X16, KASHI_EXT_LAST, 0), ext16, "guard: vga last ext cell r0 intact");
+    assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, KASHI_EXT_LAST, 7), ext8, "guard: cga last ext cell r7 intact");
     # Where the suppressed writes would land (cycc 6.6.20 lays module-scope
     # variables out in declaration order): KASHI_EXT_LAST + 1 just past a
     # buffer's used span, i.e. the next buffer (font16 -> font8, font8 ->
@@ -490,6 +504,30 @@ fn test_fset_guard() {
     assert_eq(_t_core_fnv(), core_before, "guard: every core byte unchanged");
     assert_eq(kashi_font_is_ready(), 1, "guard: ready intact");
     # Restore a clean table for later tests (defensive if the guard regresses).
+    kashi_font_init();
+    return 0;
+}
+
+# The 9x16 derivation (1.4.0) walks to the end of a range and no further.
+# kashi_font_init cannot show a last range that runs on: the bytes past the
+# buffer are the ready flag, which init sets straight after. So derive each
+# range again here, with the flag set, and compare every core byte.
+fn test_derive9_range() {
+    test_group("derive9 range");
+    var core_before = _t_core_fnv();
+    _kashi_derive9(KASHI_GLYPH_FIRST, 0xBF, 0);
+    assert_eq(_t_core_fnv(), core_before, "0x20..0xBF: every core byte unchanged");
+    _kashi_derive9(0xC0, 0xDF, 1);
+    assert_eq(_t_core_fnv(), core_before, "0xC0..0xDF: every core byte unchanged");
+    _kashi_derive9(0xE0, KASHI_EXT_LAST, 0);
+    assert_eq(_t_core_fnv(), core_before, "0xE0..KASHI_EXT_LAST: every core byte unchanged");
+    assert_eq(kashi_font_is_ready(), 1, "the ready flag after the buffer is untouched");
+    # A range that leaves the storage is refused whole, so a wrong range in
+    # kashi_font_init leaves blank cells (which tests/kashi.tcyr sees) rather
+    # than writing on the variables a consumer declares after the core.
+    _kashi_derive9(0xE0, KASHI_EXT_LAST + 1, 0);
+    _kashi_derive9(0x1F, 0xBF, 0);
+    assert_eq(_t_core_fnv(), core_before, "a range past either end: every core byte unchanged");
     kashi_font_init();
     return 0;
 }
@@ -2042,6 +2080,7 @@ fn main() {
     test_lib_skeleton();
     test_font_ready();
     test_fset_guard();
+    test_derive9_range();
     test_storage();
     test_extreme_inputs();
     test_psf1_parse();

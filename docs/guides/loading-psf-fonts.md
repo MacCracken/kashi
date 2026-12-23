@@ -1,6 +1,6 @@
 # Loading PSF fonts at runtime
 
-> **Last Updated**: 2026-12-23 (1.3.1 — compressed fonts, a table cut off at its start, the text format's limits; 1.2.1 — return convention, stride and attach-error corrections, the consumer include; 1.1.0 — built-in addressing note: codepoints map through `kashi_cp437_from_unicode`; 0.7.2 added sidecar Unicode tables)
+> **Last Updated**: 2026-12-23 (1.4.0 — what built-in fonts map; 1.3.1 — compressed fonts, a table cut off at its start, the text format's limits; 1.2.1 — return convention, stride and attach-error corrections, the consumer include; 1.1.0 — built-in addressing note: codepoints map through `kashi_cp437_from_unicode`; 0.7.2 added sidecar Unicode tables)
 
 The **library face** (`src/lib.cyr`; consumers vendor it as `lib/kashi.cyr` from `dist/kashi.cyr`) can import [PC Screen Font][psf] files
 (PSF1 and PSF2) at runtime and serve their glyphs through the same accessor
@@ -22,11 +22,12 @@ kernel that only `include`s `src/font_data.cyr` does **not** get it (see
 
 ## Loading
 
-```cyrius
-include "lib/kashi.cyr"       # "src/lib.cyr" inside this repo
+Start the file with `include "lib/kashi.cyr"` (`"src/lib.cyr"` inside this
+repo). These lines belong inside a function, after `alloc_init()`:
 
+```cyrius
 # From a file:
-var id = kashi_load_psf_file("/usr/share/kbd/consolefonts/default8x16.psf");
+var id = kashi_load_psf_file("default8x16.psfu");
 if (id < 0) {
     # 0 - KASHI_EFORMAT / 0 - KASHI_EINVAL — malformed, unsupported, or unreadable
     return 1;
@@ -41,7 +42,11 @@ var id3 = kashi_register_font(8, 16, glyph_bytes, 256);
 
 Many distributions install these fonts gzip-compressed (`.psf.gz`,
 `.psfu.gz`). kashi reads the raw PSF only, so decompress them first
-(`gunzip`); a compressed file is `0 - KASHI_EFORMAT`.
+(`gunzip -c /usr/share/kbd/consolefonts/default8x16.psfu.gz >
+default8x16.psfu`); a compressed file is `0 - KASHI_EFORMAT`.
+
+A malformed or cut Unicode table does not fail the load: the map holds what
+came before the bad entry, and every other codepoint misses.
 
 **Return convention**: success is a `font_id ≥ KASHI_RT_FONT_BASE` (3); failure is a **negative**
 `0 - <code>` (`KASHI_EINVAL` = bad args/unreadable, `KASHI_EFORMAT` =
@@ -78,8 +83,8 @@ if (p != 0) {
 > **Addressing**: `kashi_font_row` / `kashi_font_ptr` are **codepoint**-addressed.
 > Built-in fonts map the Unicode codepoint through `kashi_cp437_from_unicode`
 > (1.1.0, ADR 0011): ASCII, the whole CP437 repertoire (accents, box drawing,
-> Greek, maths), U+2302 and the extension glyphs U+2026 '…' / U+FFFD '�'
-> resolve. (Through 1.0.10 built-ins read the value as a CP437 cell, so
+> Greek, maths), U+2302, the extension glyphs ('…', '�', and since 1.4.0 '—',
+> '→', '✓' and others) and their aliases resolve. (Through 1.0.10 built-ins read the value as a CP437 cell, so
 > U+00E7 'ç' drew 'τ'.) A runtime font that carried a PSF Unicode table
 > resolves the codepoint through that table; a runtime font *without* a table
 > falls back to treating the codepoint as a raw glyph index. An unmapped
@@ -177,7 +182,8 @@ var rc2 = kashi_attach_unicode_text_file(id, "/path/to/font.tab");
 **Semantics:**
 - `font_id` must be a runtime id (≥ `KASHI_RT_FONT_BASE`). Built-in
   fonts return `0 - KASHI_EINVAL` — their mapping is fixed: the freestanding
-  core's `kashi_cp437_from_unicode` (ASCII + CP437 + U+2026 / U+FFFD).
+  core's `kashi_cp437_from_unicode` (ASCII, CP437, the extension block and
+  the aliases).
 - Attach **replaces** any existing umap / seqs on the runtime record
   (the prior allocations leak-conceptually; the bump allocator
   reclaims at process exit). No "merge" mode.

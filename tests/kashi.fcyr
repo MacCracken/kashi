@@ -401,7 +401,7 @@ fn fuzz_core_rounds(rounds) {
             if (cpick == 6) { ch = KASHI_EXT_LAST; }
             if (cpick == 7) { ch = KASHI_EXT_LAST + 1; }
             if (cpick == 8) { ch = 0 - 1; }
-            if (cpick == 9) { ch = 0x20 + rng_below(0xE2); }
+            if (cpick == 9) { ch = 0x20 + rng_below(KASHI_GLYPH_COUNT + KASHI_EXT_COUNT); }
             row = rng_below(20) - 2;
             bi = rng_below(5) - 1;
         }
@@ -413,7 +413,9 @@ fn fuzz_core_rounds(rounds) {
 }
 
 # --- Unicode -> cell (codes 11-14) ---
-#   11  kashi_cp437_from_unicode answered neither 0 nor a built-in cell
+#   11  kashi_cp437_from_unicode answered neither 0 nor a built-in cell, or
+#       a cell for a value below U+0020 or past U+FFFF, or a printable ASCII
+#       cell for something past ASCII
 #   12  printable ASCII did not map to itself
 #   13  the library face's built-in path disagrees with the core: kashi_font_*
 #       (font, cp) must equal kashi_glyph_*(font, kashi_cp437_from_unicode(cp))
@@ -425,6 +427,11 @@ fn fuzz_unicode(cp, font, row, bi) {
     var c = kashi_cp437_from_unicode(cp);
     if (c != 0) {
         if (_fz_cell(c) == 0) { return 11; }
+        if (cp < 0x20) { return 11; }
+        if (cp > 0xFFFF) { return 11; }
+        if (cp > 0x7E) {
+            if (c < 0x7F) { return 11; }
+        }
     }
     if (cp >= 0x20) {
         if (cp <= 0x7E) {
@@ -443,7 +450,8 @@ fn fuzz_unicode(cp, font, row, bi) {
 
 # Three codepoint shapes: FULL-WIDTH (almost all unmapped), the UNICODE
 # range, and DENSE (0..0x27FF, where every mapped codepoint but U+FFFD
-# lives, plus that one).
+# lives, plus that one), one in eight of those with a bit set past Unicode:
+# its low bits still name a mapped codepoint, and the answer must be 0.
 fn fuzz_unicode_rounds(rounds) {
     var n = 0;
     while (n < rounds) {
@@ -454,6 +462,7 @@ fn fuzz_unicode_rounds(rounds) {
         if (pick == 2) {
             cp = rng_below(0x2800);
             if (rng_below(64) == 0) { cp = 0xFFFD; }
+            if (rng_below(8) == 0) { cp = cp | (1 << (21 + rng_below(42))); }
         }
         var rc = fuzz_unicode(cp, rng_below(4), rng_below(20) - 2, rng_below(4) - 1);
         if (rc != 0) { return rc; }

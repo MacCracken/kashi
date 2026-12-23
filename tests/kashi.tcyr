@@ -91,13 +91,37 @@ fn test_pointer_monotone() {
     return 0;
 }
 
-# Re-init idempotency: calling kashi_font_init twice yields identical bytes.
+# FNV-1a 64 over every row byte of every cell in the three built-in fonts.
+fn _ti_all_rows_fnv() {
+    var h = 0xCBF29CE484222325;
+    var f = 0;
+    while (f < KASHI_RT_FONT_BASE) {
+        var bytes = kashi_font_height(f) * kashi_font_stride(f);
+        var c = KASHI_GLYPH_FIRST;
+        while (c <= KASHI_EXT_LAST) {
+            var p = kashi_glyph_ptr(f, c);
+            var i = 0;
+            while (i < bytes) {
+                h = (h ^ load8(p + i)) * 0x100000001B3;
+                i = i + 1;
+            }
+            c = c + 1;
+        }
+        f = f + 1;
+    }
+    return h;
+}
+
+# Re-init idempotency: a second kashi_font_init changes no byte of any font.
+# It also proves the FIRST call complete. A consumer calls init once, while
+# most groups here run after a second call, which would hide a glyph packed
+# after the 9x16 was derived from it. So this group runs before any other
+# re-init (1.4.0 review).
 fn test_reinit_idempotent() {
     test_group("reinit idempotent");
-    var before = kashi_glyph_row(KASHI_FONT_VGA_8X16, 0x40, 7);
+    var before = _ti_all_rows_fnv();
     kashi_font_init();
-    var after = kashi_glyph_row(KASHI_FONT_VGA_8X16, 0x40, 7);
-    assert_eq(before, after, "reinit stable");
+    assert_eq(_ti_all_rows_fnv(), before, "re-init: every byte of the three fonts unchanged");
     return 0;
 }
 
@@ -272,10 +296,287 @@ fn _ti_rev_fnv() {
     return h;
 }
 
+# --- What the whole map should answer (1.4.0, ADR 0013) ---
+#
+# _ti_want holds the cell expected for each codepoint U+0000..U+FFFF, two
+# bytes each, 0 for "no glyph". It is filled from this suite's own tables,
+# generated from sources that are not kashi: Python's 'cp437' codec (the
+# high half), unicode.org's IBMGRAPH.TXT (the pictures), and the Unicode
+# character names (box-drawing and the size / weight aliases). _ti_put
+# refuses to set a codepoint twice, so the tables cannot overlap unseen.
+var _ti_want = 0;
+var _ti_put_twice = 0;
+var _ti_ext_rows = 0;
+
+fn _ti_put(cp, cell) {
+    if (load16(_ti_want + cp * 2) != 0) { _ti_put_twice = _ti_put_twice + 1; }
+    store16(_ti_want + cp * 2, cell);
+    return 0;
+}
+
+fn _ti_want_of(cp) {
+    if (cp > 0xFFFF) { return 0; }
+    return load16(_ti_want + cp * 2);
+}
+
+# The whole map as one number, FNV-1a style: each codepoint that answers a
+# cell, with that cell. The glyph sheet's pin covers the bytes; the two values
+# this is compared with cover which codepoint reaches them, so a slip made in
+# the source and in the tables above alike still fails. They were computed
+# from Python's codec, IBMGRAPH.TXT and the Unicode names, not from kashi.
+# Like the sheet's pin they change only with a deliberate change of the map.
+fn _ti_map_fnv() {
+    var h = 0xCBF29CE484222325;
+    var u = 0;
+    while (u <= 0x10FFFF) {
+        var c = kashi_cp437_from_unicode(u);
+        if (c != 0) { h = (h ^ (u * 0x10000 + c)) * 0x100000001B3; }
+        u = u + 1;
+    }
+    return h;
+}
+
+# One extension cell: its codepoint must answer it, and its rows must be
+# the given ones in both 8-wide fonts (hi / lo / v8 packed like the source's
+# literals). Returns how many of the four checks fail.
+fn _ti_ext(cell, cp, hi, lo, v8) {
+    var bad = 0;
+    _ti_ext_rows = _ti_ext_rows + 1;
+    _ti_put(cp, cell);
+    if (kashi_cp437_from_unicode(cp) != cell) { bad = bad + 1; }
+    if (_ti_rows8(KASHI_FONT_VGA_8X16, cell, 0, hi) != 0) { bad = bad + 1; }
+    if (_ti_rows8(KASHI_FONT_VGA_8X16, cell, 8, lo) != 0) { bad = bad + 1; }
+    if (_ti_rows8(KASHI_FONT_CGA_8X8, cell, 0, v8) != 0) { bad = bad + 1; }
+    return bad;
+}
+
+# One alias: it answers what `target` answers, and that is a cell.
+fn _ti_alias(cp, target) {
+    var cell = _ti_want_of(target);
+    if (cell == 0) { return 1; }
+    _ti_put(cp, cell);
+    if (kashi_cp437_from_unicode(cp) != cell) { return 1; }
+    return 0;
+}
+
+# Eight codepoints of the Box Drawing block and their cells. The 40 that
+# CP437 itself has are already set, and must agree.
+fn _ti_box_row(cp, a, b, c, d, e, f, g, h) {
+    var want: i64[8];
+    want[0] = a;
+    want[1] = b;
+    want[2] = c;
+    want[3] = d;
+    want[4] = e;
+    want[5] = f;
+    want[6] = g;
+    want[7] = h;
+    var i = 0;
+    while (i < 8) {
+        if (want[i] != 0) {
+            if (_ti_want_of(cp + i) == 0) { _ti_put(cp + i, want[i]); }
+            if (_ti_want_of(cp + i) != want[i]) { _ti_put_twice = _ti_put_twice + 1; }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# How many codepoints in U+0000..U+10FFFF answer something but
+# _ti_want's cell, and (through `first`) the first of them.
+var _ti_first_wrong = 0;
+fn _ti_map_wrong() {
+    var wrong = 0;
+    _ti_first_wrong = 0;
+    var u = 0;
+    while (u <= 0x10FFFF) {
+        if (kashi_cp437_from_unicode(u) != _ti_want_of(u)) {
+            if (wrong == 0) { _ti_first_wrong = u; }
+            wrong = wrong + 1;
+        }
+        u = u + 1;
+    }
+    return wrong;
+}
+
+# Every extension glyph, by codepoint: a second copy of the 1.4.0 cells'
+# rows, so a slip in either copy fails here. The pictures' bytes are Linux's
+# font_8x16.c / font_8x8.c glyphs 0x01..0x1F; the marks are kashi's own.
+fn test_ext_repertoire() {
+    test_group("extension repertoire");
+    var bad = 0;
+    bad = bad + _ti_ext(0x100, 0x2026, 0x0000000000000000, 0x0000DBDB00000000, 0x0000000000DBDB00);
+    bad = bad + _ti_ext(0x101, 0xFFFD, 0x0010387CC6BAFAF6, 0xEEFEEE7C38100000, 0x3844F6EEFE6C3800);
+    bad = bad + _ti_ext(0x102, 0x263A, 0x00007E81A58181BD, 0x9981817E00000000, 0x7E81A581BD99817E);  # ☺
+    bad = bad + _ti_ext(0x103, 0x263B, 0x00007EFFDBFFFFC3, 0xE7FFFF7E00000000, 0x7EFFDBFFC3E7FF7E);  # ☻
+    bad = bad + _ti_ext(0x104, 0x2665, 0x000000006CFEFEFE, 0xFE7C381000000000, 0x6CFEFEFE7C381000);  # ♥
+    bad = bad + _ti_ext(0x105, 0x2666, 0x0000000010387CFE, 0x7C38100000000000, 0x10387CFE7C381000);  # ♦
+    bad = bad + _ti_ext(0x106, 0x2663, 0x000000183C3CE7E7, 0xE718183C00000000, 0x387C38FEFED61038);  # ♣
+    bad = bad + _ti_ext(0x107, 0x2660, 0x000000183C7EFFFF, 0x7E18183C00000000, 0x10387CFEFE7C1038);  # ♠
+    bad = bad + _ti_ext(0x108, 0x2022, 0x000000000000183C, 0x3C18000000000000, 0x0000183C3C180000);  # •
+    bad = bad + _ti_ext(0x109, 0x25D8, 0xFFFFFFFFFFFFE7C3, 0xC3E7FFFFFFFFFFFF, 0xFFFFE7C3C3E7FFFF);  # ◘
+    bad = bad + _ti_ext(0x10A, 0x25CB, 0x00000000003C6642, 0x42663C0000000000, 0x003C664242663C00);  # ○
+    bad = bad + _ti_ext(0x10B, 0x25D9, 0xFFFFFFFFFFC399BD, 0xBD99C3FFFFFFFFFF, 0xFFC399BDBD99C3FF);  # ◙
+    bad = bad + _ti_ext(0x10C, 0x2642, 0x00001E0E1A3278CC, 0xCCCCCC7800000000, 0x0F070F7DCCCCCC78);  # ♂
+    bad = bad + _ti_ext(0x10D, 0x2640, 0x00003C666666663C, 0x187E181800000000, 0x3C6666663C187E18);  # ♀
+    bad = bad + _ti_ext(0x10E, 0x266A, 0x00003F333F303030, 0x3070F0E000000000, 0x3F333F303070F0E0);  # ♪
+    bad = bad + _ti_ext(0x10F, 0x266B, 0x00007F637F636363, 0x6367E7E6C0000000, 0x7F637F636367E6C0);  # ♫
+    bad = bad + _ti_ext(0x110, 0x263C, 0x0000001818DB3CE7, 0x3CDB181800000000, 0x18DB3CE7E73CDB18);  # ☼
+    bad = bad + _ti_ext(0x111, 0x25BA, 0x0080C0E0F0F8FEF8, 0xF0E0C08000000000, 0x80E0F8FEF8E08000);  # ►
+    bad = bad + _ti_ext(0x112, 0x25C4, 0x0002060E1E3EFE3E, 0x1E0E060200000000, 0x020E3EFE3E0E0200);  # ◄
+    bad = bad + _ti_ext(0x113, 0x2195, 0x0000183C7E181818, 0x7E3C180000000000, 0x183C7E18187E3C18);  # ↕
+    bad = bad + _ti_ext(0x114, 0x203C, 0x0000666666666666, 0x6600666600000000, 0x6666666666006600);  # ‼
+    bad = bad + _ti_ext(0x115, 0x00B6, 0x00007FDBDBDB7B1B, 0x1B1B1B1B00000000, 0x7FDBDB7B1B1B1B00);  # ¶
+    bad = bad + _ti_ext(0x116, 0x00A7, 0x007CC660386CC6C6, 0x6C380CC67C000000, 0x3E613C66663C867C);  # §
+    bad = bad + _ti_ext(0x117, 0x25AC, 0x0000000000000000, 0xFEFEFEFE00000000, 0x000000007E7E7E00);  # ▬
+    bad = bad + _ti_ext(0x118, 0x21A8, 0x0000183C7E181818, 0x7E3C187E00000000, 0x183C7E187E3C18FF);  # ↨
+    bad = bad + _ti_ext(0x119, 0x2191, 0x0000183C7E181818, 0x1818181800000000, 0x183C7E1818181800);  # ↑
+    bad = bad + _ti_ext(0x11A, 0x2193, 0x0000181818181818, 0x187E3C1800000000, 0x181818187E3C1800);  # ↓
+    bad = bad + _ti_ext(0x11B, 0x2192, 0x0000000000180CFE, 0x0C18000000000000, 0x00180CFE0C180000);  # →
+    bad = bad + _ti_ext(0x11C, 0x2190, 0x00000000003060FE, 0x6030000000000000, 0x003060FE60300000);  # ←
+    bad = bad + _ti_ext(0x11D, 0x221F, 0x000000000000C0C0, 0xC0FE000000000000, 0x0000C0C0C0FE0000);  # ∟
+    bad = bad + _ti_ext(0x11E, 0x2194, 0x0000000000286CFE, 0x6C28000000000000, 0x002466FF66240000);  # ↔
+    bad = bad + _ti_ext(0x11F, 0x25B2, 0x000000001038387C, 0x7CFEFE0000000000, 0x00183C7EFFFF0000);  # ▲
+    bad = bad + _ti_ext(0x120, 0x25BC, 0x00000000FEFE7C7C, 0x3838100000000000, 0x00FFFF7E3C180000);  # ▼
+    bad = bad + _ti_ext(0x121, 0x2014, 0x0000000000000000, 0xFF00000000000000, 0x00000000FF000000);  # em dash
+    bad = bad + _ti_ext(0x122, 0x2013, 0x0000000000000000, 0x7E00000000000000, 0x000000007E000000);  # en dash
+    bad = bad + _ti_ext(0x123, 0x2212, 0x000000000000007E, 0x0000000000000000, 0x0000007E00000000);  # minus sign
+    bad = bad + _ti_ext(0x124, 0x00D7, 0x0000000000663C18, 0x3C66000000000000, 0x00663C183C660000);  # ×
+    bad = bad + _ti_ext(0x125, 0x2018, 0x00060C0E0E000000, 0x0000000000000000, 0x060C0E0000000000);  # U+2018
+    bad = bad + _ti_ext(0x126, 0x2019, 0x0070703060000000, 0x0000000000000000, 0x7030600000000000);  # U+2019
+    bad = bad + _ti_ext(0x127, 0x201C, 0x0066CCEEEE000000, 0x0000000000000000, 0x66CCEE0000000000);  # U+201C
+    bad = bad + _ti_ext(0x128, 0x201D, 0x00EEEE66CC000000, 0x0000000000000000, 0xEE66CC0000000000);  # U+201D
+    bad = bad + _ti_ext(0x129, 0x25CF, 0x00000000003C7E7E, 0x7E7E3C0000000000, 0x003C7E7E7E7E3C00);  # ●
+    bad = bad + _ti_ext(0x12A, 0x2713, 0x0000000206060C0C, 0x98D8702000000000, 0x02060C8CD8702000);  # ✓
+    bad = bad + _ti_ext(0x12B, 0x2717, 0x00000082C66C3838, 0x68CC860200000000, 0x82CC783078CC8600);  # ✗
+    bad = bad + _ti_ext(0x12C, 0x26A0, 0x0000101028285454, 0x928292FE00000000, 0x102854548292FE00);  # ⚠
+    bad = bad + _ti_ext(0x12D, 0x00B3, 0x003C660C06663C00, 0x0000000000000000, 0x780C380C78000000);  # ³
+    assert_eq(bad, 0, "46 extension codepoints: cell, 8x16 rows and 8x8 rows");
+    # A cell without a row above has no codepoint here: dead weight in every
+    # consumer, or a glyph nobody checks.
+    assert_eq(_ti_ext_rows, KASHI_EXT_COUNT, "every extension cell has its row in this table");
+    # VGA 9x16 (ADR 0006): the 8x16 row, then a blank ninth column.
+    var bad9 = 0;
+    var c = KASHI_EXT_FIRST;
+    while (c <= KASHI_EXT_LAST) {
+        var r = 0;
+        while (r < 16) {
+            if (kashi_glyph_row_byte(2, c, r, 0) != kashi_glyph_row(0, c, r)) { bad9 = bad9 + 1; }
+            if (kashi_glyph_row_byte(2, c, r, 1) != 0) { bad9 = bad9 + 1; }
+            r = r + 1;
+        }
+        c = c + 1;
+    }
+    assert_eq(bad9, 0, "vga9: every extension cell is the 8x16 rows, column 9 blank");
+    return 0;
+}
+
+fn test_cp437_aliases() {
+    test_group("cp437 aliases");
+    var bad = 0;
+    bad = bad + _ti_alias(0x03BC, 0x00B5);  # mu
+    bad = bad + _ti_alias(0x03B2, 0x00DF);  # beta -> sharp s
+    bad = bad + _ti_alias(0x2126, 0x03A9);  # ohm sign -> omega
+    bad = bad + _ti_alias(0x212B, 0x00C5);  # angstrom sign -> A-ring
+    bad = bad + _ti_alias(0x22C5, 0x00B7);  # dot operator
+    bad = bad + _ti_alias(0x25B6, 0x25BA);  # ▶ ►
+    bad = bad + _ti_alias(0x25B8, 0x25BA);  # ▸ ►
+    bad = bad + _ti_alias(0x25C0, 0x25C4);  # ◀ ◄
+    bad = bad + _ti_alias(0x25C2, 0x25C4);  # ◂ ◄
+    bad = bad + _ti_alias(0x25B4, 0x25B2);  # ▴ ▲
+    bad = bad + _ti_alias(0x25BE, 0x25BC);  # ▾ ▼
+    bad = bad + _ti_alias(0x25C6, 0x2666);  # ◆ ♦
+    bad = bad + _ti_alias(0x2714, 0x2713);  # ✔ ✓
+    bad = bad + _ti_alias(0x2718, 0x2717);  # ✘ ✗
+    assert_eq(bad, 0, "14 aliases answer their target's cell");
+    # U+2500..U+257F, from the characters' names: heavy, dashed, rounded and
+    # mixed lines take the light line with the same arms; 0 = the diagonals
+    # and half lines, which have none.
+    _ti_box_row(0x2500, 0xC4, 0xC4, 0xB3, 0xB3, 0xC4, 0xC4, 0xB3, 0xB3);
+    _ti_box_row(0x2508, 0xC4, 0xC4, 0xB3, 0xB3, 0xDA, 0xDA, 0xDA, 0xDA);
+    _ti_box_row(0x2510, 0xBF, 0xBF, 0xBF, 0xBF, 0xC0, 0xC0, 0xC0, 0xC0);
+    _ti_box_row(0x2518, 0xD9, 0xD9, 0xD9, 0xD9, 0xC3, 0xC3, 0xC3, 0xC3);
+    _ti_box_row(0x2520, 0xC3, 0xC3, 0xC3, 0xC3, 0xB4, 0xB4, 0xB4, 0xB4);
+    _ti_box_row(0x2528, 0xB4, 0xB4, 0xB4, 0xB4, 0xC2, 0xC2, 0xC2, 0xC2);
+    _ti_box_row(0x2530, 0xC2, 0xC2, 0xC2, 0xC2, 0xC1, 0xC1, 0xC1, 0xC1);
+    _ti_box_row(0x2538, 0xC1, 0xC1, 0xC1, 0xC1, 0xC5, 0xC5, 0xC5, 0xC5);
+    _ti_box_row(0x2540, 0xC5, 0xC5, 0xC5, 0xC5, 0xC5, 0xC5, 0xC5, 0xC5);
+    _ti_box_row(0x2548, 0xC5, 0xC5, 0xC5, 0xC5, 0xC4, 0xC4, 0xB3, 0xB3);
+    _ti_box_row(0x2550, 0xCD, 0xBA, 0xD5, 0xD6, 0xC9, 0xB8, 0xB7, 0xBB);
+    _ti_box_row(0x2558, 0xD4, 0xD3, 0xC8, 0xBE, 0xBD, 0xBC, 0xC6, 0xC7);
+    _ti_box_row(0x2560, 0xCC, 0xB5, 0xB6, 0xB9, 0xD1, 0xD2, 0xCB, 0xCF);
+    _ti_box_row(0x2568, 0xD0, 0xCA, 0xD8, 0xD7, 0xCE, 0xDA, 0xBF, 0xD9);
+    _ti_box_row(0x2570, 0xC0, 0, 0, 0, 0, 0, 0, 0);
+    _ti_box_row(0x2578, 0, 0, 0, 0, 0xC4, 0xB3, 0xC4, 0xB3);
+    assert_eq(_ti_put_twice, 0, "the tables never repeat or contradict each other");
+    # The whole map, exactly: 95 ASCII + U+2302 + 128 high half + 46
+    # extension + 91 aliases, and nothing else in all of Unicode.
+    var listed = 0;
+    var ascii_cell = 0;
+    var u = 0;
+    while (u <= 0xFFFF) {
+        var w = _ti_want_of(u);
+        if (w != 0) { listed = listed + 1; }
+        if (u >= 0x7F) {
+            # Security (ADR 0013): text must never show a character past ASCII
+            # with an ASCII character's own glyph.
+            var got = kashi_cp437_from_unicode(u);
+            if (got != 0) {
+                if (got < 0x7F) { ascii_cell = ascii_cell + 1; }
+            }
+        }
+        u = u + 1;
+    }
+    assert_eq(listed, 361, "the tables list 361 codepoints");
+    assert_eq(_ti_map_wrong(), 0, "U+0000..U+10FFFF: every answer is the tables'");
+    assert_eq(_ti_first_wrong, 0, "first codepoint with a wrong answer (0 = none)");
+    assert_eq(ascii_cell, 0, "no codepoint past ASCII answers a printable ASCII cell");
+    assert_eq(_ti_map_fnv(), 0x6FCAFA01AAA63EF7, "the whole map is the published tables' (checksum)");
+    return 0;
+}
+
+# 1 if cells `a` and `b` have the same rows in `font_id`.
+fn _ti_same_glyph(font_id, a, b) {
+    var h = kashi_font_height(font_id);
+    var r = 0;
+    while (r < h) {
+        if (kashi_glyph_row(font_id, a, r) != kashi_glyph_row(font_id, b, r)) { return 0; }
+        r = r + 1;
+    }
+    return 1;
+}
+
+# No extension glyph repeats another cell's picture, in either 8-wide font:
+# a dash is not the hyphen, a curly quote not the straight one, '×' not 'x'.
+# A repeat would be an alias spelled as a glyph — and, against an ASCII
+# cell, the look-alike test_cp437_aliases rules out.
+fn test_ext_distinct() {
+    test_group("extension glyphs are distinct");
+    var f = 0;
+    while (f < 2) {
+        var same = 0;
+        var c = KASHI_EXT_FIRST;
+        while (c <= KASHI_EXT_LAST) {
+            var o = KASHI_GLYPH_FIRST;
+            while (o < c) {
+                if (_ti_same_glyph(f, c, o) == 1) { same = same * 0x1000 + c; }
+                o = o + 1;
+            }
+            c = c + 1;
+        }
+        assert_eq(same, 0, "no two cells alike (the extension cells that repeat one, 3 hex digits each)");
+        f = f + 1;
+    }
+    return 0;
+}
+
 # Before kashi_font_init the reverse index is empty: ASCII, U+2302 and the
-# extension still resolve (pure arithmetic) and the high half answers 0,
-# which the accessors render blank — the same "safe but blank" state every
-# glyph is in before init. Runs from main() ahead of kashi_font_init.
+# extension (with the aliases of its cells) still resolve — constants, no
+# table — and the high half and its aliases answer 0, which the accessors
+# render blank, the same "safe but blank" state every glyph is in before
+# init. The count sweeps the BMP, the checksum all of Unicode: an alias that
+# looked its target up through the public function would never return here.
+# Runs from main() ahead of kashi_font_init.
 fn test_cp437_preinit() {
     test_group("cp437 map before init");
     assert_eq(kashi_font_is_ready(), 0, "preinit: fonts not ready yet");
@@ -283,18 +584,45 @@ fn test_cp437_preinit() {
     assert_eq(kashi_cp437_from_unicode(0x2302), 0x7F, "preinit: U+2302 resolves");
     assert_eq(kashi_cp437_from_unicode(0x2026), KASHI_EXT_FIRST, "preinit: U+2026 resolves");
     assert_eq(kashi_cp437_from_unicode(0xE7), 0, "preinit: high half -> 0 (blank)");
+    assert_eq(kashi_cp437_from_unicode(0x2014), 0x121, "preinit: U+2014 resolves");
+    assert_eq(kashi_cp437_from_unicode(0x2501), 0, "preinit: heavy line -> 0, as U+2500");
+    assert_eq(kashi_cp437_from_unicode(0x2500), 0, "preinit: light line -> 0");
+    assert_eq(kashi_cp437_from_unicode(0x3BC), 0, "preinit: mu -> 0, as U+00B5");
+    var mapped = 0;
+    var high = 0;
+    var u = 0;
+    while (u <= 0xFFFF) {
+        var c = kashi_cp437_from_unicode(u);
+        if (c != 0) {
+            mapped = mapped + 1;
+            if (c >= 0x80) {
+                if (c <= 0xFF) { high = high + 1; }
+            }
+        }
+        u = u + 1;
+    }
+    assert_eq(mapped, 151, "preinit: 95 ASCII + U+2302 + 46 extension + 9 of its aliases");
+    assert_eq(high, 0, "preinit: nothing answers a high-half cell");
+    assert_eq(_ti_map_fnv(), 0x0BB7BC1DB0939EBD, "preinit: those 151 answer their own cells (checksum)");
     return 0;
 }
 
 fn test_cp437_map() {
     test_group("cp437 from unicode");
     _ti_cp437_fill();
+    _ti_want = alloc(0x20000);
+    var z = 0;
+    while (z < 0x20000) {
+        store64(_ti_want + z, 0);
+        z = z + 8;
+    }
     # Every CP437 cell 0x20..0xFF is reachable by its codepoint and lands on
     # itself (cell -> Unicode -> cell). first_bad names the first cell that
     # does not, so a failure points at the entry.
     var first_bad = 0;
     var c = KASHI_GLYPH_FIRST;
     while (c <= KASHI_GLYPH_LAST) {
+        _ti_put(_ti_cell_uni(c), c);
         if (kashi_cp437_from_unicode(_ti_cell_uni(c)) != c) {
             if (first_bad == 0) { first_bad = c; }
         }
@@ -354,21 +682,34 @@ fn test_cp437_unmapped() {
     assert_eq(kashi_cp437_from_unicode(0xDB), 0, "U+00DB U-circumflex -> 0 (cell 0xDB is the block)");
     assert_eq(kashi_cp437_from_unicode(0x100), 0, "U+0100 -> 0 (cell 0x100 is not a codepoint)");
     assert_eq(kashi_cp437_from_unicode(0x101), 0, "U+0101 -> 0");
-    assert_eq(kashi_cp437_from_unicode(0x3B2), 0, "U+03B2 beta -> 0 (0xE1 is sharp s)");
-    assert_eq(kashi_cp437_from_unicode(0x263A), 0, "U+263A smiley -> 0 (cell 0x01 is not encoded)");
+    # Consumers' suites use these as "has no glyph" (agnos and puka U+0100,
+    # dhancha U+0394 / U+0080 / U+1F600, aethersafha U+4E2D).
+    assert_eq(kashi_cp437_from_unicode(0x394), 0, "U+0394 capital delta -> 0 (not the small one)");
+    assert_eq(kashi_cp437_from_unicode(0x4E2D), 0, "U+4E2D -> 0");
+    assert_eq(kashi_cp437_from_unicode(0x1F600), 0, "U+1F600 -> 0");
+    # Look-alikes of ASCII that have no glyph of their own stay unmapped.
+    assert_eq(kashi_cp437_from_unicode(0x2010), 0, "U+2010 hyphen -> 0, not '-'");
+    assert_eq(kashi_cp437_from_unicode(0x212A), 0, "U+212A kelvin sign -> 0, not 'K'");
+    assert_eq(kashi_cp437_from_unicode(0x2032), 0, "U+2032 prime -> 0, not an apostrophe");
     assert_eq(kashi_cp437_from_unicode(0x2025), 0, "U+2025 two-dot leader -> 0");
     assert_eq(kashi_cp437_from_unicode(0x2027), 0, "U+2027 -> 0");
-    assert_eq(kashi_cp437_from_unicode(0x25A1), 0, "U+25A1 (past the highest) -> 0");
+    assert_eq(kashi_cp437_from_unicode(0x25A1), 0, "U+25A1 (past the index's highest) -> 0");
+    assert_eq(kashi_cp437_from_unicode(0x2571), 0, "U+2571 diagonal -> 0");
+    assert_eq(kashi_cp437_from_unicode(0x2719), 0, "U+2719 (past the highest but U+FFFD) -> 0");
     assert_eq(kashi_cp437_from_unicode(0xFFFC), 0, "U+FFFC -> 0");
     assert_eq(kashi_cp437_from_unicode(0xFFFE), 0, "U+FFFE -> 0");
     assert_eq(kashi_cp437_from_unicode(0x10FFFF), 0, "U+10FFFF -> 0");
     assert_eq(kashi_cp437_from_unicode(0x110000), 0, "past Unicode -> 0");
+    # The low bits of these name a codepoint that has a glyph.
+    assert_eq(kashi_cp437_from_unicode(0x200041), 0, "bit 21 + 'A' -> 0");
+    assert_eq(kashi_cp437_from_unicode(0x100002014), 0, "bit 32 + U+2014 -> 0");
+    assert_eq(kashi_cp437_from_unicode(0x10000263A), 0, "bit 32 + U+263A -> 0");
     assert_eq(kashi_cp437_from_unicode(0 - 1), 0, "negative -> 0");
     assert_eq(kashi_cp437_from_unicode(0x7FFFFFFFFFFFFFFF), 0, "i64 max -> 0");
     assert_eq(kashi_cp437_from_unicode(0 - 0x7FFFFFFFFFFFFFFF), 0, "i64 near-min -> 0");
-    # Exhaustive over Unicode: exactly 226 codepoints have a built-in glyph
-    # (95 ASCII + 128 high half + U+2302 + the 2 extension glyphs), and every
-    # answer is a cell the accessors accept.
+    # Exhaustive over Unicode: exactly 361 codepoints answer a cell (95 ASCII
+    # + 128 high half + U+2302 + 46 extension + 91 aliases), and every answer
+    # is a cell the accessors accept. Which cell: test_cp437_aliases.
     var mapped = 0;
     var bad_cell = 0;
     var u = 0;
@@ -380,7 +721,7 @@ fn test_cp437_unmapped() {
         }
         u = u + 1;
     }
-    assert_eq(mapped, 226, "exactly 226 codepoints in U+0000..U+10FFFF map");
+    assert_eq(mapped, 361, "exactly 361 codepoints in U+0000..U+10FFFF map");
     assert_eq(bad_cell, 0, "every mapped result is an encoded cell");
     return 0;
 }
@@ -442,14 +783,14 @@ fn test_ext_bounds() {
     var row_sentinel = 1;
     var byte_sentinel = 1;
     var f = 0;
-    while (f < 3) {
+    while (f < KASHI_RT_FONT_BASE) {
         var h = kashi_font_height(f);
         var stride = kashi_font_stride(f);
         var p_ff = kashi_glyph_ptr(f, 0xFF);
         var p_e0 = kashi_glyph_ptr(f, KASHI_EXT_FIRST);
         var p_e1 = kashi_glyph_ptr(f, KASHI_EXT_LAST);
         if (p_e0 - p_ff != h * stride) { spacing_ok = 0; }
-        if (p_e1 - p_e0 != h * stride) { spacing_ok = 0; }
+        if (p_e1 - p_e0 != (KASHI_EXT_COUNT - 1) * h * stride) { spacing_ok = 0; }
         if (kashi_glyph_ptr(f, KASHI_EXT_LAST + 1) != 0) { past_null = 0; }
         if (kashi_glyph_row(f, KASHI_EXT_LAST + 1, 10) != 0) { past_null = 0; }
         if (kashi_glyph_row(f, KASHI_EXT_FIRST, h) != 0) { row_sentinel = 0; }
@@ -462,6 +803,12 @@ fn test_ext_bounds() {
     assert_eq(past_null, 1, "KASHI_EXT_LAST + 1 is null / blank (3 fonts)");
     assert_eq(row_sentinel, 1, "ext cells: out-of-range row -> 0 (3 fonts)");
     assert_eq(byte_sentinel, 1, "ext cells: byte_idx >= stride or < 0 -> 0 (3 fonts)");
+    # The 9x16's byte 1 has a bound of its own, and one cell past it lies the
+    # ready flag. Fill that with ink, so a read there shows.
+    kashi_font_ready = 0x0101010101010101;
+    var past9 = kashi_glyph_row_byte(KASHI_FONT_VGA_9X16, KASHI_EXT_LAST + 1, 0, 1);
+    kashi_font_ready = 1;
+    assert_eq(past9, 0, "KASHI_EXT_LAST + 1, byte 1 of the 9x16 -> 0");
     assert_eq(kashi_glyph_ptr(7, KASHI_EXT_FIRST), 0, "unknown font + ext cell -> null");
     assert_eq(kashi_glyph_encoded(KASHI_EXT_LAST + 1), 0, "first cell past ext unencoded");
     return 0;
@@ -495,7 +842,7 @@ fn test_lib_unicode_builtin() {
     var reach_ok = 1;
     var rows_ok = 1;
     var f = 0;
-    while (f < 3) {
+    while (f < KASHI_RT_FONT_BASE) {
         var h = kashi_font_height(f);
         var stride = kashi_font_stride(f);
         var c = KASHI_GLYPH_FIRST;
@@ -533,10 +880,16 @@ fn test_lib_unicode_builtin() {
     while (r < 16) {
         if (kashi_font_row(KASHI_FONT_VGA_8X16, 0x100, r) != 0) { blank = 0; }
         if (kashi_font_row(KASHI_FONT_VGA_8X16, 0x7F, r) != 0) { blank = 0; }
-        if (kashi_font_row(KASHI_FONT_VGA_8X16, 0x263A, r) != 0) { blank = 0; }
+        if (kashi_font_row(KASHI_FONT_VGA_8X16, 0x394, r) != 0) { blank = 0; }
         r = r + 1;
     }
-    assert_eq(blank, 1, "unmapped U+0100 / U+007F / U+263A render blank");
+    assert_eq(blank, 1, "unmapped U+0100 / U+007F / U+0394 render blank");
+    # 1.4.0: the library face gains the new glyphs and the aliases with it.
+    assert_eq(kashi_font_row(KASHI_FONT_VGA_8X16, 0x2014, 8), 0xFF, "vga font_row U+2014 r8");
+    assert_eq(kashi_font_ptr(KASHI_FONT_CGA_8X8, 0x2192),
+      kashi_glyph_ptr(KASHI_FONT_CGA_8X8, 0x11B), "cga font_ptr U+2192 == its picture cell");
+    assert_eq(kashi_font_ptr(KASHI_FONT_VGA_9X16, 0x256D),
+      kashi_glyph_ptr(KASHI_FONT_VGA_9X16, 0xDA), "vga9 font_ptr U+256D == the light corner");
     assert_eq(kashi_font_ptr(KASHI_FONT_VGA_8X16, 0x100), 0, "font_ptr U+0100 null (not the ext cell)");
     assert_eq(kashi_font_ptr(KASHI_FONT_VGA_8X16, 0x7F), 0, "font_ptr U+007F null");
     assert_eq(kashi_font_ptr(KASHI_FONT_CGA_8X8, 0 - 1), 0, "font_ptr negative cp null");
@@ -848,6 +1201,9 @@ fn main() {
     test_reinit_idempotent();
     test_vga_9x16_structural();
     test_cp437_map();
+    test_ext_repertoire();     # these two fill _ti_want after test_cp437_map
+    test_cp437_aliases();
+    test_ext_distinct();
     test_cp437_unmapped();
     test_ext_glyphs();
     test_ext_bounds();

@@ -1,41 +1,50 @@
 # kashi — Roadmap
 
-> **Last Updated**: 2026-12-23 (1.3.1)
+> **Last Updated**: 2026-12-23 (1.4.0)
 >
 > Forward-facing only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md);
 > the live state is in [`state.md`](state.md).
 >
 > **The hardening line is done**: 1.3.0 (audit 2026-10-30) and 1.3.1 (audit
-> 2026-12-23). The milestones below each wait for a consumer to need them,
-> or for something outside kashi.
+> 2026-12-23). 1.4.0 widened what the built-in fonts can draw. The milestones
+> below each wait for a consumer to need them, or for something outside kashi.
 >
 > The version numbers set an order, not a schedule. If a later milestone's
 > trigger arrives first, that milestone ships first and the rest renumber.
 > Toolchain pin moves fall in between as patch releases (see *Moving the
 > cyrius pin* below).
 
-## 1.4.x — Unicode coverage (when a consumer names a glyph)
+## 1.4.x — More Unicode coverage (when a consumer names a glyph)
 
-Additive, the [ADR 0011](../adr/0011-unicode-to-cp437-and-extension-glyphs.md)
-way: `0x20..0xFF` stays untouched, and new cells are reachable only by
-codepoint.
+1.4.0 added CP437's pictures, thirteen marks and the aliases
+([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)). Further cells are
+appended after `KASHI_EXT_LAST` the same way. Candidates:
 
-- **More extension glyphs** after `KASHI_EXT_LAST`.
-  - **Candidates:** CP437's `0x01..0x1F` pictures (☺ ♥ ♪ ► ↑ …, which kashi
-    has never encoded), or the punctuation a UI emits (‘ ’ “ ” – — •).
-  - **Each cell needs:**
-    - drawing in all three built-ins;
-    - an entry in `kashi_cp437_from_unicode`;
-    - grown storage sizes (architecture note 001);
-    - a re-pinned glyph sheet.
-- **Aliases in `kashi_cp437_from_unicode`**, as Linux's consolemap has:
-  U+03B2 'β' → `0xE1` 'ß', U+2126 'Ω' → `0xEA`.
-  - Today's map is exactly the CP437 codec's inverse, which is what keeps it
-    checkable against an external oracle.
-  - Aliases would need their own test table.
+- **Superscripts and subscripts**: ⁰ ¹ ⁴ – ⁹ ⁺ ⁻ ₀ ₁ ₂ and the rest of the
+  two sets. About 29,000 occurrences, counted as in ADR 0013's table
+  (2026-12-23), so they are the natural next set.
+- **The block elements kii's `--mode blocks` draws** (24 of them: quadrants
+  and eighths, U+2581..U+259F).
+- **A real heavy line set** (━ ┃ ┏ …), if a consumer needs heavy and light to
+  look different. Today they are aliases of the light lines.
 
-**Trigger:** a consumer shows a blank cell or mojibake for a codepoint it
+**Each cell needs:**
+- a drawing in the 8×16 and the 8×8, packed before the 9×16 is derived;
+- `KASHI_EXT_LAST` and `KASHI_EXT_COUNT` raised (the packers and accessors
+  ignore a cell past the last), and the storage sizes with them (architecture
+  note 001);
+- a line in `_kashi_ext_from_unicode`;
+- a row in the test table of `tests/kashi.tcyr`, with its three totals and two
+  map checksums, and the first-cell-past-the-end check in `src/test.cyr`;
+- a re-pinned glyph sheet.
+
+**Trigger:** a consumer shows a blank cell, '?' or '�' for a codepoint it
 actually draws.
+
+**Waiting for a decision, not a trigger:** the 8×8 font's high half is not the
+Linux table its documentation names
+([issue](issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)). Correcting
+it changes frozen glyph bytes that no consumer draws.
 
 ## 1.5.x — Loader breadth (when a font a consumer needs won't load)
 
@@ -75,8 +84,9 @@ bigger buffer than the consumer can give.
   ([`state.md`](state.md), *Consumers*). Nothing needs it yet, so it waits
   for a change that touches those declarations anyway.
 - **Word stores in `kashi_font_init`** (audit 2026-12-23, C3). Packing each
-  glyph with 8-byte stores takes a call from 16.3 to 6.9 µs with the same
-  bytes, measured on a prototype that builds on every consumer pin. It
+  glyph with 8-byte stores took a call from 16.3 to 6.9 µs with the same
+  bytes, measured before 1.4.0's 44 glyphs on a prototype that builds on every
+  consumer pin. It
   changes a stated rule: the core uses `load8` / `store8` and arithmetic
   only. **Gate:** the maintainer decides the rule. dhancha, which pays per
   draw, gains more from a `kashi_font_is_ready()` guard.
@@ -154,8 +164,8 @@ its CHANGELOG entry.
      - no `for` loop, no `!`, no compound assignment;
      - negatives spelled `0 - N`, enum members separated, `include` lines
        bare;
-     - the longest literal about 17 KB (a single literal over 64 KB needs a
-       pin ≥ 6.6.4).
+     - the longest string literal under 100 bytes (a single one over 64 KB
+       needs a pin ≥ 6.6.4); the glyph tables are separate integer literals.
 
      A change to a shape outside that profile is not kashi's.
    - **A range thousands of lines long** is a subagent's job. Give it the
@@ -209,7 +219,7 @@ its CHANGELOG entry.
    - **Below cyrius 6.7.6,** the `path` wins on a plain `cyrius deps`.
    - **From 6.7.6,** a plain resolve builds the tag. Set `CYRIUS_LOCAL=1`
      for both `deps` and `build`; it resolves into `build/local-deps/lib/`.
-     A path-only entry is refused.
+     A path-only entry is refused by `cyrius deps --locked`.
    - **Check** that `head -2` of the vendored bundle names the new version.
    - **All targets:** have the consumer call a `*_file` loader and build it
      with `--aarch64`, `--agnos` and `--win` too. A stdlib call the old pin

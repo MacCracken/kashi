@@ -1,6 +1,9 @@
 # 0011 — Unicode → CP437 cell mapping, and an extension block for U+2026 / U+FFFD
 
-**Status**: Accepted
+**Status**: Accepted (extended by [ADR 0013](0013-pictures-marks-and-aliases.md) in 1.4.0: the extension block has 46
+cells, the map has aliases, and 361 codepoints resolve. The counts and the "no aliases" rule below are 1.1.0's. The
+agnos console has been mapping Unicode through this function since agnos 1.57.18; where the text says it is
+byte-indexed, that was true in 2026-10.)
 **Date**: 2026-10-09
 **Refines**: [ADR 0003](0003-codepoint-addressing-runtime-fonts.md) (what the
 library face's codepoint means for a **built-in** font) and

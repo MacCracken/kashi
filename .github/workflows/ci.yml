@@ -75,8 +75,8 @@ jobs:
         run: xxd -l 4 build/kashi-demo | grep -q "7f45 4c46"
       - name: Glyph sheet pin
         # docs/examples/glyph_sheet.cyr renders every row byte of every
-        # built-in glyph (3 fonts x 224 CP437 cells, then x 2 extension
-        # cells since 1.1.0) as hex. kashi emits FIXED data, so
+        # built-in glyph (3 fonts x 224 CP437 cells, then x 46 extension
+        # cells since 1.4.0) as hex. kashi emits FIXED data, so
         # the sha256 of that sheet is pinned in docs/examples/glyph_sheet.sha256:
         # a glyph-table edit, a codegen change under a toolchain bump, and a
         # format change in the example all move it, and all three must be

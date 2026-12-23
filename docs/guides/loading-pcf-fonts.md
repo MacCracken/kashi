@@ -14,9 +14,10 @@ Tamzen, Cozette) as PCF only. The freestanding core
 
 ## Loading
 
-```cyrius
-include "lib/kashi.cyr"       # "src/lib.cyr" inside this repo
+Start the file with `include "lib/kashi.cyr"` (`"src/lib.cyr"` inside this
+repo). These lines belong inside a function, after `alloc_init()`:
 
+```cyrius
 # From a file:
 var id = kashi_load_pcf_file("/usr/share/fonts/X11/misc/ter-u14n.pcf");
 if (id < 0) {
@@ -154,8 +155,9 @@ or device path is refused too; see
   allocates nothing.
 - The parser (`src/font_pcf.cyr`) is heapless and dependency-free
   (`cyrius vet` → "no dependencies").
-- Fuzzed in `tests/kashi.fcyr` (1500 rounds across four pick paths:
-  random / valid template / mutated template / truncated template).
+- Fuzzed in `tests/kashi.fcyr` (5,000 rounds of random bytes and of
+  generated fonts that are mutated, truncated or both, and 1,500 valid
+  generated fonts whose every answer is checked).
   PCF is kashi's biggest untrusted-input surface; the fuzz harness
   is sized accordingly.
 - Loaded fonts own a copy of their canonicalized glyph bytes — the

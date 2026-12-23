@@ -23,8 +23,8 @@ Security-relevant areas:
   independent cell model, and since 1.3.0 the unified and runtime accessors
   too, over the full integer range of each argument.
 - **Buffer sizing** — the freestanding core's module-scope glyph
-  buffers (`kashi_font16` 452 / `kashi_font8` 226 / `kashi_font9_16`
-  904 u64 slots = 3,616 / 1,808 / 7,232 bytes — 224 CP437 + 2
+  buffers (`kashi_font16` 540 / `kashi_font8` 270 / `kashi_font9_16`
+  1,080 u64 slots = 4,320 / 2,160 / 8,640 bytes — 224 CP437 + 46
   extension glyphs each) hold **exactly** the bytes used since 1.1.1
   (until then they reserved 8× — see
   `docs/architecture/001-module-scope-var-array-byte-addressing.md`).
@@ -33,7 +33,7 @@ Security-relevant areas:
   table-authoring slip and corruption: all byte access is bounded to
   the used region; the table-builder helpers (`kashi_fset16`,
   `kashi_fset8`) reject cells outside `[0x20, KASHI_EXT_LAST]` (audit
-  2026-05-27 F1), and since 1.1.1 a test sees each of those four
+  2026-05-27 F1), as `_kashi_derive9` does since 1.4.0, and since 1.1.1 a test sees each of those four
   guards fail (`src/test.cyr` "fset guard"), and the "storage" group
   fails if a cell is added without growing the buffers.
 - **Unicode → cell mapping** (1.1.0) — `kashi_cp437_from_unicode` is
@@ -43,7 +43,12 @@ Security-relevant areas:
   (`kashi_cp437_rev[128]`, one u64 slot per entry), clamped to those 128
   slots whatever the count global holds (1.3.0, audit 2026-10-30 C1), that
   the init-time writer fills slot by slot, bounding slot, codepoint and
-  cell (a bad one is skipped, never written past the table). Fuzzed in
+  cell (a bad one is skipped, never written past the table). The aliases
+  (1.4.0) answer constants and never look a second codepoint up. No
+  codepoint past ASCII answers a printable ASCII cell, so a program can tell
+  '’' from `'` by its cell. A reader can't be expected to: some of these
+  glyphs are 1 or 2 pixels apart. A program that asks a user to approve text
+  should mark or refuse non-ASCII itself (ADR 0013). Fuzzed in
   `tests/kashi.fcyr` (`fuzz_unicode`) and swept over all of Unicode in
   `tests/kashi.tcyr`.
 - **Font-file parsing** — PSF1/PSF2 (`src/font_psf.cyr`), BDF
@@ -105,8 +110,8 @@ Per [AGNOS first-party standards](https://github.com/MacCracken/agnosticos/blob/
 a security audit pass belongs before every release; kashi runs one as
 its P(-1) step at minor and v1.0 cuts (`CLAUDE.md`), and findings are
 recorded in `docs/audit/YYYY-MM-DD-audit.md`. (1.1.0 and 1.2.0 shipped
-without one; 1.3.0 made it up, and 1.3.1 ran a second pass over 1.3.0's own
-code.) The audit trail to date:
+without one; 1.3.0 made it up, 1.3.1 ran a second pass over 1.3.0's own code,
+and 1.4.0's covers what it added to the core.) The audit trail to date:
 
 - **`docs/audit/2026-05-27-audit.md`** — 0.2.0 P(-1) on the
   freestanding-core accessor surface. Proved memory-safe for the
@@ -137,3 +142,7 @@ code.) The audit trail to date:
   for code execution. The security ones: 1.3.0's ligature sort was
   quadratic (a 256 KiB font stalled a load for ~1.4 s), and a BDF could
   reserve 4.4 bytes of permanent heap per byte of input. Both fixed.
+- **`docs/audit/2026-12-23-audit-1.4.0.md`** — 1.4.0 P(-1) pass over what
+  1.4.0 added to the core. No parser or loader changed. 0 exploitable. One
+  internal helper wrote a range of cells without checking it, and eight
+  faults the tests could not see were closed.

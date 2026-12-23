@@ -17,21 +17,26 @@ and this repo's [`CLAUDE.md`](CLAUDE.md) before making changes.
    test`, `cyrius fuzz --poison tests/kashi.fcyr`); run them before a PR
    that touches a loader
 5. Run the demo: `cyrius run src/main.cyr`
-6. Prove the boundary: `cyrius vet src/font_data.cyr` → "no dependencies"
+6. Prove the boundary: `cyrius vet src/font_data.cyr` says "no dependencies"
+   (includes), and `cyrius build --no-deps src/font_data.cyr build/core`
+   prints no "undefined function" (calls; it exits 0 either way)
 7. If you touched any `[lib]` module (`src/font_*.cyr`, `src/lib.cyr`):
    `cyrius distlib` and commit `dist/kashi.cyr` + `dist/kashi.deps` — they
    are the published library face and CI fails on drift.
 8. If you changed glyph bytes: rebuild the glyph sheet and update the pin
    (`docs/examples/glyph_sheet.sha256`) deliberately — see the Rules.
 
-The CI workflow runs exactly this set, plus:
+The CI workflow runs this set, plus:
 - `cyrius fmt --check` and `cyrius lint --exit-with-count
   --strict-deferrals` (any warning or untracked deferral fails) on every
   source file (`src/`, `tests/`, `docs/examples/`);
 - each of the four freestanding files built alone with `--no-deps`, because
   `cyrius vet` sees an `include` but not a call;
 - the library, demo and glyph sheet compiled for aarch64, agnos and Windows,
-  and the suites and fuzz harness run under qemu-aarch64.
+  and the suites and the glyph-sheet pin run under qemu-aarch64 (the fuzz
+  harness runs on x86_64 only);
+- the benchmarks, and a check that `CHANGELOG.md` has a heading for the
+  version in `VERSION`.
 
 A module only the tests use goes in `cyrius.cyml [test].stdlib`, not in
 `[deps].stdlib`. `[deps]` is what the library face calls, and CI fails if it
@@ -79,7 +84,9 @@ the library face.
 - Test after every change, not after the feature is "done".
 - ONE change at a time — never bundle unrelated changes.
 - Library code never panics — errors flow through return codes: parsers
-  return `KASHI_OK` (0) or a positive `KASHI_E*` value; load and register
+  return 0 or a positive code of their own enum (`KASHI_E*` for PSF,
+  `KASHI_BDF_E*` and `KASHI_PCF_E*` for the other two, with different
+  values); load and register
   functions return a `font_id ≥ KASHI_RT_FONT_BASE` or `0 - <code>` so
   callers can branch with `if (id < 0)`. See `docs/api/codes.md`.
 

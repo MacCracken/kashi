@@ -1,9 +1,12 @@
 # Result codes + constants reference
 
 > **Frozen as of 0.9.0**; extended in 1.1.0 (`KashiExtRange`). Numeric
-> values for every exported enum in kashi. Values won't change in a
-> future cut, except `KASHI_EXT_LAST` / `KASHI_EXT_COUNT`, which rise
-> when an extension cell is added; new members may be added.
+> values for every public enum in kashi, and for the internal `_KashiRtRec`.
+> Values won't change in a future cut, with these exceptions, so use the
+> names and not the numbers: `KASHI_EXT_LAST` / `KASHI_EXT_COUNT` rise when
+> an extension cell is added, `KASHI_RT_FONT_BASE` rises if a built-in font
+> is added, and the `*_FILE_CAP` limits may be raised. New members may be
+> added.
 
 ## Result codes
 
@@ -58,7 +61,7 @@ Built-in font ids.
 | Constant | Value | Font |
 |---|---|---|
 | `KASHI_FONT_VGA_8X16` | `0` | IBM VGA BIOS 8×16. |
-| `KASHI_FONT_CGA_8X8` | `1` | Dual-sourced 8×8 (AGNOS hand-drawn low half + Linux PD high half). |
+| `KASHI_FONT_CGA_8X8` | `1` | 8×8: AGNOS hand-drawn low half + a high half meant to be Linux's PD `font_8x8.c`, 86 cells of which are not ([issue](../development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)). |
 | `KASHI_FONT_VGA_9X16` | `2` | VGA 9×16 derived from 8×16 + col-9 rule. |
 
 ### `KashiRtBase` (`src/lib.cyr`)
@@ -77,8 +80,8 @@ The built-in fonts' CP437 coverage.
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `KASHI_GLYPH_FIRST` | `0x20` (32) | First encoded codepoint (space). |
-| `KASHI_GLYPH_LAST` | `0xFF` (255) | Last encoded codepoint (last CP437 cell). |
+| `KASHI_GLYPH_FIRST` | `0x20` (32) | First CP437 cell (space). |
+| `KASHI_GLYPH_LAST` | `0xFF` (255) | Last CP437 cell. |
 | `KASHI_GLYPH_COUNT` | `224` | `LAST - FIRST + 1`. |
 
 These describe the **CP437 cells** only; `kashi_font_first` /
@@ -86,16 +89,17 @@ These describe the **CP437 cells** only; `kashi_font_first` /
 
 ### `KashiExtRange` (`src/font_data.cyr`, 1.1.0)
 
-The extension block: kashi-drawn glyphs CP437 has no cell for, stored
+The extension block: glyphs no printable CP437 byte draws, stored
 after cell `0xFF` in every built-in font and reachable only through
-`kashi_cp437_from_unicode` ([ADR 0011](../adr/0011-unicode-to-cp437-and-extension-glyphs.md)).
-Cell `KASHI_EXT_FIRST + 0` is U+2026 '…', `+ 1` is U+FFFD '�'.
+`kashi_cp437_from_unicode` ([ADR 0011](../adr/0011-unicode-to-cp437-and-extension-glyphs.md),
+[ADR 0013](../adr/0013-pictures-marks-and-aliases.md)). Which cell is which:
+[`core.md`](core.md#the-extension-block).
 
 | Constant | Value | Meaning |
 |---|---|---|
 | `KASHI_EXT_FIRST` | `0x100` (256) | First extension cell (`== KASHI_GLYPH_LAST + 1` — storage is contiguous). Fixed. |
-| `KASHI_EXT_LAST` | `0x101` (257) | Last extension cell. May rise in a later minor as cells are appended. |
-| `KASHI_EXT_COUNT` | `2` | `LAST - FIRST + 1`. Rises with `KASHI_EXT_LAST`. |
+| `KASHI_EXT_LAST` | `0x12D` (301) | Last extension cell (`0x101` through 1.3.1). May rise in a later minor as cells are appended. |
+| `KASHI_EXT_COUNT` | `46` | `LAST - FIRST + 1`. Rises with `KASHI_EXT_LAST`. |
 
 ## PSF constants
 
@@ -295,7 +299,11 @@ PCF context struct (144 bytes; caller allocates `var ctx[144]`).
 The runtime-font record byte offsets (88 bytes per font). **Internal
 layout** — these constants are exported for tooling but consumers
 should never write to the record directly; use the documented
-accessors instead. Documented here for completeness. Renamed from `KashiRtRec` / `RT_*` in 1.3.0 so the published bundle no longer exports unprefixed names a consumer can collide with (audit 2026-10-30, L11).
+accessors instead. Documented here for completeness.
+Renamed from `KashiRtRec` / `RT_*` in 1.3.0 so that these internal names
+can't collide with a consumer's (audit 2026-10-30, L11). The parser constants
+above (`BDF_*`, `BG_*`, `PCF_*`) are documented API and stay unprefixed
+within 1.x: don't define globals of your own with those names.
 
 | Constant | Value | Meaning |
 |---|---|---|

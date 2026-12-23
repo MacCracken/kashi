@@ -71,7 +71,8 @@ if (rc == KASHI_OK) {
     var width = load64(&hdr + KASHI_PH_WIDTH);
     var height = load64(&hdr + KASHI_PH_HEIGHT);
     var count = load64(&hdr + KASHI_PH_COUNT);
-    # ... glyph data at buf + KASHI_PH_DATAOFF, Unicode table at buf + KASHI_PH_UNIOFF if nonzero ...
+    # ... glyph data at buf + load64(&hdr + KASHI_PH_DATAOFF); the Unicode table at
+    # buf + load64(&hdr + KASHI_PH_UNIOFF), if that field is nonzero ...
 }
 ```
 
@@ -252,10 +253,11 @@ Fills:
 Rejects: bad magic, table_count > 64, missing required tables,
 duplicate TOC types (audit F8), non-uniform metrics, unknown
 format-byte bits (audit F5/F6/F7), out-of-range
-width/height/glyph_count. On any failure the ctx's glyph count is 0
+width/height/glyph_count. On `KASHI_PCF_EFORMAT` the ctx's glyph count is 0
 (since 1.3.0, audit 2026-10-30 F1), so `kashi_pcf_decode_glyph` on it
 returns `KASHI_PCF_EINVAL` and `kashi_pcf_cp_to_idx` returns `0 - 1`
-instead of reading with half-set fields.
+instead of reading with half-set fields. `KASHI_PCF_EINVAL` (a null pointer
+or a negative `len`) leaves `hdr` and `ctx` as they were.
 
 ```cyrius
 var hdr[56];

@@ -1,6 +1,6 @@
 # 001 — Module-scope glyph buffers are byte-addressed inside u64-slot arrays
 
-> **Last Updated**: 2026-12-23 (1.3.1 — from cyrius 6.7.20 the storage is no
+> **Last Updated**: 2026-12-23 (1.4.0 — 270 glyphs. 1.3.1 — from cyrius 6.7.20 the storage is no
 > longer in the file image. 1.2.0 — array-size expressions compile from
 > cyrius 6.7.2; the core keeps enum sizes for its consumers' 6.6.x pins.
 > 1.1.1 — the buffers are declared in u64
@@ -9,10 +9,10 @@
 
 **Affects**: `src/font_data.cyr` (`kashi_font16`, `kashi_font8`,
 `kashi_font9_16`, their sizes `_KashiFontStore`, the `kashi_fset16` /
-`kashi_fset8` packers, the 9×16 derivation loop in `kashi_font_init`,
+`kashi_fset8` packers, the 9×16 derivation `_kashi_derive9`,
 `kashi_glyph_ptr`, `kashi_glyph_row`, `kashi_glyph_row_byte`; and
 `kashi_cp437_rev` / `kashi_cp437_from_unicode`); `src/test.cyr`'s
-"storage" and "fset guard" groups.
+"storage", "fset guard" and "derive9 range" groups.
 
 ## The invariant
 
@@ -25,23 +25,23 @@ The freestanding core addresses its glyph storage **per byte** (`store8` /
 
 ```cyrius
 enum _KashiFontStore {
-    _KASHI_FONT16_SLOTS = 452;    # 3,616 B = 226 glyphs x 16 rows
-    _KASHI_FONT8_SLOTS = 226;     # 1,808 B = 226 glyphs x  8 rows
-    _KASHI_FONT9_16_SLOTS = 904;  # 7,232 B = 226 glyphs x 16 rows x 2 bytes
+    _KASHI_FONT16_SLOTS = 540;     # 4,320 B = 270 glyphs x 16 rows
+    _KASHI_FONT8_SLOTS = 270;      # 2,160 B = 270 glyphs x  8 rows
+    _KASHI_FONT9_16_SLOTS = 1080;  # 8,640 B = 270 glyphs x 16 rows x 2 bytes
 }
 var kashi_font16[_KASHI_FONT16_SLOTS];      # VGA 8x16
 var kashi_font8[_KASHI_FONT8_SLOTS];        # CGA 8x8
 var kashi_font9_16[_KASHI_FONT9_16_SLOTS];  # VGA 9x16 (derived at init)
 ```
 
-226 = the 224 CP437 cells `0x20..0xFF` followed directly by the two
-extension cells `0x100..0x101` (1.1.0, ADR 0011) — contiguous, so the one
+270 = the 224 CP437 cells `0x20..0xFF` followed directly by the 46
+extension cells `0x100..0x12D` (ADR 0011, ADR 0013) — contiguous, so the one
 `(ch - 0x20) * size` offset serves both. **N u64 slots hold exactly the
 bytes used**: no slack past the last cell.
 
 The sizes are an enum, not literals, so that `src/test.cyr`'s "storage"
 group checks the same N the declarations use (`_KASHI_FONT16_SLOTS * 8 ==
-226 * 16`, and its twins). Below cyrius 6.7.2 an array size takes a
+270 * 16`, and its twins). Below cyrius 6.7.2 an array size takes a
 literal or an enum constant, not an expression, so it cannot be written
 `[3616 / 8]`. From 6.7.2 it can: on kashi's 6.7.9 pin (1.2.0)
 `var a[3616 / 8];` reserves 452 slots, measured. The core still keeps the
@@ -68,12 +68,13 @@ image** as zeros, so every byte reserved here is a byte of every binary
 that links the core, the agnos kernel image included. **From 6.7.20** a
 zero-initialized global takes memory only (.bss): a program that includes
 only the core measured 38,736 B on every pin from 6.6.3 to 6.7.18 and
-20,904 B on 6.7.20 and 6.7.24. Which one a consumer pays depends on *its*
+20,904 B on 6.7.20 and 6.7.24 (the core as of 1.3.1; with 1.4.0's it is
+45,288 B and 29,096 B). Which one a consumer pays depends on *its*
 pin. The memory is reserved either way, so the sizing below still matters
 to a kernel with a fixed image ceiling.
 
-1.1.1's sizing is 12,656 B for the three glyph buffers (plus the
-1 KiB reverse index); 1.1.0 reserved 101,248 B for the same 12,656 B used.
+The three glyph buffers take 15,120 B since 1.4.0, plus the 1 KiB reverse
+index. 1.1.1's sizing for 226 glyphs was 12,656 B; 1.1.0 reserved 101,248 B for the same 12,656 B used.
 
 Measured on cyrius 6.6.20 (1.1.0 → 1.1.1, nothing else changed): the
 library build 288,528 → 199,952 B, the `CYRIUS_DCE=1` demo 145,376 → 56,800
@@ -91,9 +92,9 @@ Through 1.1.0 this note said N was the **byte** count on purpose: it
 mirrored agnos's old `var fb_font[1536]` declaration (8× over-reserved the
 same way), and "shrinking to bytes ÷ 8 would under-allocate". The second
 claim was wrong — at module scope `[452]` *is* 3,616 bytes, exactly the
-bytes `kashi_font16` uses; the unit only differs inside a function, and
+bytes `kashi_font16` used for 226 glyphs; the unit only differs inside a function, and
 these arrays are module scope. The first stopped buying anything once agnos
-took kashi's tables (1.38.0) and dropped its own declaration. agnos filed
+took kashi's tables (1.37.5) and dropped its own declaration. agnos filed
 it when the 0x400000 ceiling of its kernel image made the 88 KB visible.
 
 ## Layout is the compiler's
@@ -101,8 +102,8 @@ it when the 0x400000 ceiling of its kernel image made the 88 KB visible.
 Nothing in kashi computes one global's address from another's: every
 access is `&buffer + offset` within that buffer's own span. That matters
 now that the buffers have no slack, and cyrius 6.6.13 states it outright —
-the gap between two globals is the compiler's. Two tests do look at the
-layout, both in a way that cannot false-fail:
+the gap between two globals is the compiler's. Three tests do look at the
+layout, all in a way that cannot false-fail:
 
 - **"storage"**: the core's variables (the three used spans, the reverse
   index, its count, the ready flag) are pairwise disjoint, read from the
@@ -115,6 +116,10 @@ layout, both in a way that cannot false-fail:
   (until then nothing kashi owned sat below `kashi_font16`, and removing
   its lower guard went unnoticed). A different layout could make the check
   blind; it cannot make it fail.
+- **"derive9 range"** (1.4.0): deriving the 9×16 again, and asking for a range
+  past either end, must leave every core byte unchanged. With cycc's order the
+  bytes past `kashi_font9_16` are the ready flag, which the same checksum
+  covers. Another layout could make this one blind too, never make it fail.
 
 ## The reverse index: `kashi_cp437_rev[128]`
 

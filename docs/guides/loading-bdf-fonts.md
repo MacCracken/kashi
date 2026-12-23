@@ -15,9 +15,10 @@ face does. Design rationale: [ADR 0008](../adr/0008-bdf-import.md).
 
 ## Loading
 
-```cyrius
-include "lib/kashi.cyr"       # "src/lib.cyr" inside this repo
+Start the file with `include "lib/kashi.cyr"` (`"src/lib.cyr"` inside this
+repo). These lines belong inside a function, after `alloc_init()`:
 
+```cyrius
 # From a file:
 var id = kashi_load_bdf_file("/usr/share/fonts/X11/misc/terminus-bold-12.bdf");
 if (id < 0) {
@@ -156,10 +157,10 @@ ENDFONT
 After `kashi_load_bdf` of the above:
 
 ```cyrius
-kashi_font_row(id, 0x41, 0)   # -> 0x18
-kashi_font_row(id, 0x41, 3)   # -> 0x7E
-kashi_font_row(id, 0x41, 7)   # -> 0x00
-kashi_font_row(id, 0x42, 0)   # -> 0 (unmapped — 'B' isn't in this font)
+kashi_font_row(id, 0x41, 0);   # -> 0x18
+kashi_font_row(id, 0x41, 3);   # -> 0x7E
+kashi_font_row(id, 0x41, 7);   # -> 0x00
+kashi_font_row(id, 0x42, 0);   # -> 0 (unmapped — 'B' isn't in this font)
 ```
 
 ## Limits and posture
@@ -171,8 +172,9 @@ kashi_font_row(id, 0x42, 0)   # -> 0 (unmapped — 'B' isn't in this font)
   each glyph's BBX are checked before the BITMAP hex is read. The
   parser (`src/font_bdf.cyr`) is heapless and dependency-free
   (`cyrius vet` reports "no dependencies"), and is fuzzed in
-  `tests/kashi.fcyr` (2000 rounds of random / templated /
-  mutated-template / truncated-template inputs).
+  `tests/kashi.fcyr`: 6,000 rounds of random bytes and of generated fonts
+  that are mutated, truncated or both, and 1,000 valid generated fonts whose
+  every answer is checked.
 - Loaded fonts own a copy of their glyph bytes — the source buffer is
   free to reuse after loading. The runtime registry's bump allocator
   does not individually free per-font storage.

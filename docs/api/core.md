@@ -2,9 +2,12 @@
 
 > **Frozen as of 0.9.0**; extended additively in 1.1.0
 > (`kashi_cp437_from_unicode` + the extension cells —
-> [ADR 0011](../adr/0011-unicode-to-cp437-and-extension-glyphs.md)).
-> Consumed by the agnos kernel via
-> `[deps.kashi] modules=["src/font_data.cyr"]`. Uses only
+> [ADR 0011](../adr/0011-unicode-to-cp437-and-extension-glyphs.md)) and
+> 1.4.0 (44 more cells and 91 aliases —
+> [ADR 0013](../adr/0013-pictures-marks-and-aliases.md)).
+> Consumed by the agnos kernel: its `cyrius.cyml` declares
+> `[deps.kashi] modules=["src/font_data.cyr"]`, and its `scripts/build.sh`
+> prepends the file to the kernel source. Uses only
 > `store8`/`load8` intrinsics + arithmetic — no stdlib, no heap,
 > no syscalls. `cyrius vet src/font_data.cyr` reports
 > "no dependencies".
@@ -15,12 +18,13 @@ The freestanding core carries three built-in fonts, addressable by id:
 
 | Constant | Value | Font |
 |---|---|---|
-| `KASHI_FONT_VGA_8X16` | `0` | IBM VGA BIOS 8×16 ROM font (224 CP437 glyphs + the 2 extension cells; PD source = Linux's `font_8x16.c`). |
-| `KASHI_FONT_CGA_8X8` | `1` | Hand-drawn AGNOS-original 8×8 ASCII low half (`0x20..0x7F`) + Linux PD `font_8x8.c` high half (`0x80..0xFF`). 224 CP437 glyphs + the 2 extension cells. |
+| `KASHI_FONT_VGA_8X16` | `0` | IBM VGA BIOS 8×16 ROM font: 224 CP437 glyphs + the 46 extension cells. PD source = Linux's `font_8x16.c`, except '…', '�' and the 13 marks, which are drawn for kashi. |
+| `KASHI_FONT_CGA_8X8` | `1` | Hand-drawn AGNOS-original 8×8 ASCII low half (`0x20..0x7F`) + a high half (`0x80..0xFF`) meant to be Linux's PD `font_8x8.c`, 86 cells of which are not ([issue](../development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)). 224 CP437 glyphs + the 46 extension cells. |
 | `KASHI_FONT_VGA_9X16` | `2` | VGA 9×16 derived at init from `KASHI_FONT_VGA_8X16` + the VGA col-9 replication rule for `0xC0..0xDF` ([ADR 0006](../adr/0006-vga-9x16-derived-builtin.md)). No new byte tables; computed at boot. |
 
 All three cover the CP437 cells `0x20..0xFF` (printable ASCII +
-CP437 high half) and, since 1.1.0, the two extension cells after them.
+CP437 high half) and the extension cells after them (two since 1.1.0, 46
+since 1.4.0).
 Runtime-loaded fonts get ids ≥ `KASHI_RT_FONT_BASE`
 (see [`codes.md`](codes.md)).
 
@@ -32,7 +36,7 @@ codepoint:
 | Cells | What they are |
 |---|---|
 | `0x20..0xFF` | The CP437 code page — the bytes agnos and every byte-indexed consumer render. **Cells `0x80..0xFF` are not Latin-1**: cell `0xE7` is 'τ'; U+00E7 'ç' is cell `0x87`. This range never changes meaning. |
-| `0x100..0x101` | The **extension block** (1.1.0): glyphs CP437 has no cell for — `0x100` U+2026 '…', `0x101` U+FFFD '�'. No byte value names them. |
+| `0x100..0x12D` | The **extension block**: glyphs no printable CP437 byte draws. `0x100` U+2026 '…' and `0x101` U+FFFD '�' (1.1.0); CP437's 31 pictures and 13 marks ([table](#the-extension-block), 1.4.0). No byte value names them. |
 
 Unicode text reaches a cell through
 [`kashi_cp437_from_unicode(cp)`](#kashi_cp437_from_unicodecp), which answers
@@ -41,23 +45,26 @@ exists. Treat the extension cell numbers as kashi-internal: get them from
 `kashi_cp437_from_unicode`, or enumerate `KASHI_EXT_FIRST..KASHI_EXT_LAST`;
 don't spell `0x100`.
 
+The **bytes** `0x01..0x1F` have no glyph. A console reads them as control
+characters; IBM's pictures for them are reachable by codepoint only.
+
 ## Cell range constants
 
 The CP437 range (unchanged since 0.4.0 — these never describe the extension):
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `KASHI_GLYPH_FIRST` | `0x20` | First encoded codepoint (space). |
-| `KASHI_GLYPH_LAST` | `0xFF` | Last encoded codepoint (last CP437 cell). |
+| `KASHI_GLYPH_FIRST` | `0x20` | First CP437 cell (space). |
+| `KASHI_GLYPH_LAST` | `0xFF` | Last CP437 cell. |
 | `KASHI_GLYPH_COUNT` | `224` | `KASHI_GLYPH_LAST - KASHI_GLYPH_FIRST + 1`. |
 
-The extension block (`KashiExtRange`, added in 1.1.0):
+The extension block (`KashiExtRange`, added in 1.1.0; `LAST` and `COUNT` rose in 1.4.0):
 
 | Constant | Value | Meaning |
 |---|---|---|
 | `KASHI_EXT_FIRST` | `0x100` | First extension cell; `== KASHI_GLYPH_LAST + 1`, so storage is contiguous. |
-| `KASHI_EXT_LAST` | `0x101` | Last extension cell. |
-| `KASHI_EXT_COUNT` | `2` | `KASHI_EXT_LAST - KASHI_EXT_FIRST + 1`. |
+| `KASHI_EXT_LAST` | `0x12D` | Last extension cell (`0x101` through 1.3.1). |
+| `KASHI_EXT_COUNT` | `46` | `KASHI_EXT_LAST - KASHI_EXT_FIRST + 1`. |
 
 A built-in font has glyph data for every cell in both ranges. Cells
 outside them return safe sentinels from the accessors (row `0`, ptr `0`).
@@ -80,7 +87,7 @@ reset and refilled), so a reader racing a *re*-init never sees a wrong
 value. The *first* call must finish before another CPU reads — kashi
 has no synchronisation of its own.
 
-**Cost**: ~15 µs per call warm (1.3.1, cyrius 6.7.24), and more for the
+**Cost**: ~@@INIT@@ µs per call warm (1.4.0, cyrius 6.7.24), and more for the
 process's first call, with cold caches (`font_init` in
 [`docs/benchmarks.md`](../benchmarks.md)). It is boot work: a consumer
 that calls it on every draw pays that per draw — check
@@ -138,7 +145,7 @@ bytes.
 | Param | Type | Range / meaning |
 |---|---|---|
 | `font_id` | `i64` | Built-in font id, 0..2 only. Any other id, runtime ids included, returns 0; read runtime fonts through `kashi_font_row` / `kashi_rt_glyph_row`. |
-| `ch` | `i64` | Cell (`0x20..0xFF` CP437, `0x100..0x101` extension). Out-of-range → 0. |
+| `ch` | `i64` | Cell (`0x20..0xFF` CP437, `0x100..0x12D` extension). Out-of-range → 0. |
 | `row` | `i64` | Row index 0..height-1. Out-of-range → 0. |
 
 ```cyrius
@@ -224,9 +231,9 @@ if (kashi_glyph_encoded(ch) == 0) {
 }
 ```
 
-1.1.0 changed its answer for exactly two inputs: `0x100` and `0x101`
-were out of range and are now the extension cells. Its answer for
-every value `≤ 0xFF` is unchanged.
+Its answer for every value `≤ 0xFF` has never changed. Past that it follows
+the extension block: `0x100` and `0x101` since 1.1.0, `0x102..0x12D` since
+1.4.0.
 
 ### `kashi_cp437_from_unicode(cp)`
 
@@ -234,7 +241,8 @@ every value `≤ 0xFF` is unchanged.
 fn kashi_cp437_from_unicode(cp);   # -> cell for kashi_glyph_*, or 0 (no built-in glyph)
 ```
 
-Added in 1.1.0 ([ADR 0011](../adr/0011-unicode-to-cp437-and-extension-glyphs.md)).
+Added in 1.1.0 ([ADR 0011](../adr/0011-unicode-to-cp437-and-extension-glyphs.md)),
+extended in 1.4.0 ([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)).
 The cell that draws Unicode codepoint `cp` in the built-in fonts:
 
 | `cp` | Result |
@@ -243,17 +251,21 @@ The cell that draws Unicode codepoint `cp` in the built-in fonts:
 | the 128 codepoints of the CP437 high half | `0x80..0xFF`, per the standard CP437 mapping (Python's `cp437` codec / the Unicode Consortium's `CP437.TXT`): U+00E7 'ç' → `0x87`, U+2500 '─' → `0xC4`, U+00A0 NBSP → `0xFF` |
 | U+2302 HOUSE '⌂' | `0x7F` (the glyph kashi's VGA cell `0x7F` draws; the CGA 8×8 draws that cell blank) |
 | U+007F DELETE | `0` — a control character, like U+0000..U+001F and U+0080..U+009F |
-| U+2026 HORIZONTAL ELLIPSIS | `KASHI_EXT_FIRST` |
-| U+FFFD REPLACEMENT CHARACTER | `KASHI_EXT_FIRST + 1` |
+| the 46 codepoints of the [extension block](#the-extension-block) | their cells, `KASHI_EXT_FIRST..KASHI_EXT_LAST` |
+| the 91 [aliases](#aliases) | the cell of the glyph they share |
 | anything else (incl. negatives, past U+10FFFF) | `0` |
 
-Exactly 226 codepoints map. Font-independent — it names a cell, and
+Exactly 361 codepoints map (226 through 1.3.1). Font-independent — it names a cell, and
 every built-in font has every cell. `0` renders blank / null through
 every accessor; substitute `kashi_cp437_from_unicode(0xFFFD)` if you
-want a visible mark instead. Allocation-free: an ASCII fast path, then
-a binary search (≤ 8 probes) of the reverse index `kashi_font_init`
-builds. **Call `kashi_font_init` first** — before it only ASCII,
-U+2302 and the extension resolve, and the high half answers `0`.
+want a visible mark instead. **No codepoint past ASCII answers a printable ASCII
+cell**: '’' and '−' have glyphs of their own. They differ from `'` and '-' by
+1 or 2 pixels, which a reader at normal size won't notice, so this is not a
+security boundary. Allocation-free: an ASCII
+fast path, then a binary search (≤ 8 probes) of the reverse index
+`kashi_font_init` builds, then compares for what the index doesn't hold. **Call `kashi_font_init` first** — before it only ASCII,
+U+2302 and the extension block with its own aliases resolve; the high half
+and the aliases of its cells answer `0`.
 
 ```cyrius
 # Draw a decoded Unicode scalar `u` (your UTF-8 decoder's output).
@@ -266,10 +278,33 @@ var p = kashi_glyph_ptr(KASHI_FONT_VGA_8X16, cell);           # resolve once per
 var ell = kashi_cp437_from_unicode(0x2026);
 ```
 
-**Performance**: ~3 ns for ASCII. A high-half codepoint costs more by
+#### The extension block
+
+| Cells | Codepoints, in cell order |
+|---|---|
+| `0x100..0x101` | U+2026 '…', U+FFFD '�' |
+| `0x102..0x120` | CP437's pictures, as the IBM ROM draws the bytes `0x01..0x1F`: U+263A ☺, U+263B ☻, U+2665 ♥, U+2666 ♦, U+2663 ♣, U+2660 ♠, U+2022 •, U+25D8 ◘, U+25CB ○, U+25D9 ◙, U+2642 ♂, U+2640 ♀, U+266A ♪, U+266B ♫, U+263C ☼, U+25BA ►, U+25C4 ◄, U+2195 ↕, U+203C ‼, U+00B6 ¶, U+00A7 §, U+25AC ▬, U+21A8 ↨, U+2191 ↑, U+2193 ↓, U+2192 →, U+2190 ←, U+221F ∟, U+2194 ↔, U+25B2 ▲, U+25BC ▼ |
+| `0x121..0x12D` | U+2014 —, U+2013 –, U+2212 −, U+00D7 ×, U+2018 ‘, U+2019 ’, U+201C “, U+201D ”, U+25CF ●, U+2713 ✓, U+2717 ✗, U+26A0 ⚠, U+00B3 ³ |
+
+#### Aliases
+
+| Codepoints | Answer the cell of |
+|---|---|
+| U+03BC μ, U+2126 Ω, U+212B Å, U+22C5 ⋅ | µ `0xE6`, Ω `0xEA`, Å `0x8F`, · `0xFA` |
+| U+03B2 β | ß `0xE1` — a look-alike, as Linux's and kbd's console maps have it |
+| U+25B6 ▶, U+25B8 ▸ · U+25C0 ◀, U+25C2 ◂ · U+25B4 ▴ · U+25BE ▾ · U+25C6 ◆ | ► · ◄ · ▲ · ▼ · ♦ |
+| U+2714 ✔ · U+2718 ✘ | ✓ · ✗ |
+| the other box-drawing lines: heavy, dashed, rounded, mixed (77 codepoints, U+2501..U+257F without the double lines, diagonals and half lines) | the light line with the same arms: ━ → `0xC4`, ╭ → `0xDA`, ┿ → `0xC5` |
+
+An alias may get a glyph of its own in a later minor. Its answer then changes
+from the shared cell to the new one.
+
+**Performance**: ~@@ASCII@@ ns for ASCII. A high-half codepoint costs more by
 how deep the binary search goes: 1 – 8 probes over the 128-entry index,
-~15 ns for the bench's 6-probe hit (1.3.1 on cyrius 6.7.24) — see
-[`docs/benchmarks.md`](../benchmarks.md). Once per glyph, not per row.
+~@@HIGH@@ ns for the bench's 6-probe hit. '—' takes ~@@EXT@@ ns, a rounded
+corner ~@@ALIAS@@ ns, and a codepoint with no glyph ~@@NONE@@ ns, or less past
+U+25A0 (CJK, emoji), where nothing is searched (1.4.0 on cyrius 6.7.24) — see [`docs/benchmarks.md`](../benchmarks.md). Once per glyph, not
+per row.
 The search is bounded by the index's 128 slots whatever the count global
 holds (1.3.0, audit 2026-10-30 C1).
 
@@ -296,10 +331,10 @@ Pixel height per glyph = number of rows.
 ### `kashi_font_first(font_id)`
 
 ```cyrius
-fn kashi_font_first(font_id);   # -> first encoded codepoint (== KASHI_GLYPH_FIRST)
+fn kashi_font_first(font_id);   # -> first CP437 cell (== KASHI_GLYPH_FIRST)
 ```
 
-First encoded codepoint. All built-ins return `KASHI_GLYPH_FIRST`
+First CP437 cell, for the `kashi_glyph_*` accessors. All built-ins return `KASHI_GLYPH_FIRST`
 (`0x20`); included for symmetry with future fonts that might cover a
 different range.
 
@@ -339,19 +374,23 @@ agnos kernel's load-bearing dependency. Specifically:
   space grows past them only through the extension block (1.1.0): a
   later minor may append cells after the current last one, raising
   `KASHI_EXT_LAST` / `KASHI_EXT_COUNT` (`KASHI_EXT_FIRST` stays
-  `0x100`) — read the constants, don't hard-code `0x101`. Existing
-  extension cells keep their glyphs. Unicode reaches cells only through
+  `0x100`; 1.4.0 did this) — read the constants, don't hard-code `0x12D`.
+  Existing extension cells keep their glyphs. Unicode reaches cells only through
   `kashi_cp437_from_unicode` — the core does not become
   codepoint-addressed, because `0x80..0xFF` are CP437 cells, not
   Latin-1.
+- **`kashi_cp437_from_unicode`**: a codepoint that has a glyph keeps its
+  cell. A codepoint that answers `0` may gain a glyph in a minor, and an
+  alias may move to a glyph of its own.
 - **Glyph bytes for `0x20..0xFF`** are frozen (the glyph-sheet pin's
   first 672 lines).
 - **Byte order in glyph rows** (bit 7 = leftmost pixel) is frozen.
 
-The freestanding core does NOT use the `_kashi_` underscore prefix
-convention used by the library face's internal helpers — every
-function in `font_data.cyr` is part of the public surface above
-EXCEPT `kashi_fset8` / `kashi_fset16`, which are init-time table
-packers and should not be called externally. The 1.1.0 index helpers
-(`_kashi_cp437_ent`, `_kashi_cp437_rev8`) do carry the prefix and are
-internal, as are the `kashi_cp437_rev` / `kashi_cp437_n` globals.
+The core's internal helpers carry the `_kashi_` prefix like the library
+face's (`_kashi_cp437_ent`, `_kashi_cp437_rev8`, `_kashi_derive9`,
+`_kashi_ext_from_unicode`, `_kashi_cp437_alias`). Two don't:
+`kashi_fset8` / `kashi_fset16`, the init-time table packers, which are
+internal too and should not be called externally. So are the globals
+(`kashi_font16`, `kashi_font8`, `kashi_font9_16`, `kashi_font_ready`,
+`kashi_cp437_rev`, `kashi_cp437_n`). Every other function in
+`font_data.cyr` is the public surface above.

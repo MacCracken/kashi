@@ -360,7 +360,43 @@ fn main(): i64 {
     bench_batch_stop(b8, 1000000);
     bench_report(b8);
 
-    # ...and the library face resolves on every kashi_font_row call, so a
+    # ...an extension codepoint in U+2000..U+203F skips the search (1.4.0;
+    # U+2014 EM DASH, the commonest non-ASCII character consumers print)...
+    var b8e = bench_new("cp437_from_unicode_ext");
+    bench_batch_start(b8e);
+    i = 0;
+    while (i < 1000000) {
+        sink = sink + kashi_cp437_from_unicode(0x2014);
+        i = i + 1;
+    }
+    bench_batch_stop(b8e, 1000000);
+    bench_report(b8e);
+
+    # ...an alias below U+25A1 pays the search, then the compares (U+256D, a
+    # rounded corner)...
+    var b8a = bench_new("cp437_from_unicode_alias");
+    bench_batch_start(b8a);
+    i = 0;
+    while (i < 1000000) {
+        sink = sink + kashi_cp437_from_unicode(0x256D);
+        i = i + 1;
+    }
+    bench_batch_stop(b8a, 1000000);
+    bench_report(b8a);
+
+    # ...and so does a codepoint there that has no glyph (U+0101). Past
+    # U+25A0 (CJK, emoji) both skip the search.
+    var b8n = bench_new("cp437_from_unicode_none");
+    bench_batch_start(b8n);
+    i = 0;
+    while (i < 1000000) {
+        sink = sink + kashi_cp437_from_unicode(0x0101);
+        i = i + 1;
+    }
+    bench_batch_stop(b8n, 1000000);
+    bench_report(b8n);
+
+    # The library face resolves on every kashi_font_row call, so a
     # non-ASCII codepoint on a built-in is mapping + core row fetch.
     var b9 = bench_new("font_row_builtin_cp");
     bench_batch_start(b9);

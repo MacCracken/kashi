@@ -7,6 +7,141 @@ surface was moving; **as of 1.0.0 the public API is frozen** (see
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-23 — 135 more codepoints drawn
+
+Minor. The built-in fonts gain 44 glyphs, and `kashi_cp437_from_unicode`
+answers for 135 codepoints that used to come back as `0`
+([ADR 0013](docs/adr/0013-pictures-marks-and-aliases.md)).
+- **What draws now:** ☺ ♥ • ♪ ► ↑ → § and the rest of CP437's pictures; — –
+  − × ‘ ’ “ ” ● ✓ ✗ ⚠ ³; and heavy, dashed and rounded boxes, as light ones.
+- **Compatibility.** No symbol or signature changed, and nothing that drew
+  before draws differently. A program that expects one of the new codepoints
+  to be blank sees a change (see *For consumers*).
+- **Toolchain** unchanged (cyrius 6.7.24).
+
+### Added
+
+- **CP437's 31 pictures**, cells `0x102..0x120`, in the order of the bytes
+  `0x01..0x1F` they belong to. Bytes from Linux's `font_8x16.c` and
+  `font_8x8.c`. The bytes themselves stay blank, since a console reads them
+  as control characters: only the codepoints reach the pictures.
+- **13 marks drawn for kashi**, cells `0x121..0x12D`: — – − × ‘ ’ “ ” ● ✓ ✗ ⚠
+  ³, in the weight of the VGA font. The art is in ADR 0013.
+- **91 aliases**: codepoints that share the cell of the same character or the
+  same shape.
+  - μ → µ, Ω (ohm) → Ω, Å (angstrom) → Å, ⋅ → ·, β → ß;
+  - ▶ ▸ ◀ ◂ ▴ ▾ ◆ → ► ◄ ▲ ▼ ♦, ✔ → ✓, ✘ → ✗;
+  - 77 heavy, dashed, rounded and mixed box lines → the light line with the
+    same arms.
+
+### Changed
+
+- **`KASHI_EXT_LAST` is `0x12D` and `KASHI_EXT_COUNT` is `46`** (were `0x101`
+  and `2`), as [`core.md`](docs/api/core.md#stability) says they may. A loop
+  over the constants picks the new cells up.
+- **`kashi_glyph_encoded` answers `1` for cells `0x102..0x12D`**, and the
+  accessors return their rows.
+- **361 codepoints map** instead of 226. No codepoint past ASCII answers a
+  printable ASCII cell: '’' has a glyph of its own, not that of `'`.
+- **The glyph-sheet pin** is `b71bd8d8…` (was `5544d63f…`), because the sheet
+  has 132 more lines. The 678 lines it had before still hash to `5544d63f…`,
+  and the CP437 cells alone to `b68ca4d9…`, the 1.0.x pin.
+- **`kashi_font_init` derives the 9×16 font with one flat loop** instead of a
+  nested one, which wins back part of what the new glyphs cost.
+
+### Security
+
+- **Audit** ([`docs/audit/2026-12-23-audit-1.4.0.md`](docs/audit/2026-12-23-audit-1.4.0.md))
+  of what 1.4.0 adds to the core. No bug in the shipped code; the parsers and
+  loaders are unchanged.
+- **`_kashi_derive9` refuses a range outside the storage**, like the packers
+  beside it. `kashi_font_init` never passed one, but one cell too many in a
+  later edit would have written over the variables a consumer declares after
+  the core, with every test passing.
+
+### Cost (nine interleaved rounds against 1.3.1, medians, `CYRIUS_DCE=1`)
+
+@@BENCH@@
+
+### For consumers
+
+- **Nothing to change in how kashi is called.** Text that is mapped through
+  `kashi_cp437_from_unicode` draws the new glyphs by itself.
+- **Tests that state the old answers** need an edit when the repository takes
+  1.4.0. Every consumer's text and render suites were run against both cores
+  in scratch copies; these fail on 1.4.0 and nothing else does:
+
+  | Where | What it expects | Edit |
+  |---|---|---|
+  | aethersafha `tests/render.tcyr:2332`, `:2352`; `tests/shell_render.tcyr:98`; `tests/gpu_fallback.tcyr:515` | '—' is a blank cell | expect `kashi_cp437_from_unicode(0x2014)` in place of cell `0`; `render.tcyr:2332` counts pixels instead, so make it `assert_eq(t_cell_is_r(ufb, 0, 0, kashi_cp437_from_unicode(0x2014), UC), 1, …)` |
+  | dhancha `programs/text_utf8_test.cyr:427` | each of the 128 high cells has exactly one codepoint | `check(hits >= 128, 1)`: there are 210 with the aliases |
+  | thoth `tests/cases/gui.cyr:4172` | its console fold replaces nothing the font has | once the agnos kernel in use carries 1.4.0, stop folding the 50 codepoints the font now covers: in `term_con_glyph`, all of `_tc_box`, and the `x` for '×' in `_TC_LATIN`. Keep U+2012, U+2015, U+2303 and U+25E6, which share an `if` with covered ones. 8 lines in `tests/cases/tui.cyr` state the old replacements |
+
+- **thoth's `scripts/live/agnosguest.py:49`** stops with a `ValueError` on the
+  first cell past `0x101`. The codepoint is in the comment of every extension
+  line (`# ext: U+XXXX`).
+- **agnos** needs no change. Its image keeps 7,712 B less headroom (683,768 →
+  676,056 B). `KASHI_REF` in `scripts/build.sh`, `test.sh` and `bench.sh` says
+  1.3.0, so a clone build draws the old font until it moves.
+- **crab, jalwa and puka** need no change.
+- **A program that asks a user to approve text** should not rely on the map.
+  '’', '–' and '−' now appear where agnos drew '�', aethersafha a blank and
+  dhancha '?'. '−' is 1 pixel from '-' and '’' 1 or 2 from `'`, so a reader
+  at normal size won't tell them apart. ('─' was already that close to '-'.)
+  Such a program should mark or refuse non-ASCII text itself (ADR 0013,
+  `SECURITY.md`).
+
+### Tests
+
+- **1,831 assertions** (was 1,785), in ten files.
+- **The whole map is checked against a table of its own** in
+  `tests/kashi.tcyr` over U+0000..U+10FFFF, and against a checksum computed
+  from published tables rather than from kashi, before and after init.
+- **The glyphs:** every row of the 44 new cells in both fonts against a second
+  copy; no new glyph equals any other glyph of its font; the 9×16's column 9.
+- **Outside the suite,** the map was compared with one built from Python's
+  `cp437` codec, the Unicode Consortium's `IBMGRAPH.TXT` and Unicode's
+  character names, and the pictures with a fresh download of Linux's files.
+- **Faults no test saw, found by the 1.4.0 review and closed.** The first
+  three were there before 1.4.0:
+  - a value past Unicode whose low bits name a mapped codepoint;
+  - the 9×16's second byte, one cell past the last and at row −1;
+  - the 9×16's derivation running past its buffer (see *Security*);
+  - a glyph packed after the 9×16 is derived from the 8×16: blank until a
+    second `kashi_font_init`, and the suites only looked after one;
+  - an extension cell that no codepoint reaches;
+  - a new font missing from `kashi_font_width`, `_first` or `_count`.
+- **Mutation testing:** of 615 single edits to the new code and glyphs, 575
+  fail a test. The other 40 move a range bound without changing any answer:
+  the suite compares every codepoint, before and after init. The 17 larger
+  faults taken from the review all fail.
+- **Benchmarks:** three new rows, for '—', '╭' and a codepoint with no glyph.
+
+### Documentation
+
+- **New:** ADR 0013, and tables of the extension block and the aliases in
+  [`core.md`](docs/api/core.md#the-extension-block).
+- **Found and filed, not fixed:** the 8×8 font's high half is not Linux's
+  `font_8x8.c`, as ADR 0007 and 0.5.2's entry say. 86 of its 128 glyphs
+  differ, some of them wrong
+  ([issue](docs/development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)).
+  No consumer draws that font.
+- **Corrected:** every page and source comment that names that font's source;
+  ADR 0011, where the agnos console is no longer byte-indexed (it maps Unicode
+  since agnos 1.57.18); and agnos took kashi at its 1.37.5, not at 1.38.0 as
+  several pages and older entries here say.
+- **Every page checked against the code** by compiling its snippets and running
+  its commands. The corrections that matter to a reader:
+  - a binary Unicode table is read up to its first malformed unit, and what
+    came before stands (`attach.md`, `loading.md`, the PSF guide);
+  - an attach refuses a table that maps nothing (`attach.md`);
+  - the boundary check needs a `--no-deps` build as well as `cyrius vet`
+    (README, `CONTRIBUTING.md`, the getting-started guide);
+  - the library-face snippets compile as written;
+  - the add-a-font and add-a-format checklists name every file to touch;
+  - `[deps.kashi]` with only a `path` works where the sibling checkout exists,
+    and `cyrius deps --locked` refuses it.
+
 ## [1.3.1] - 2026-12-23 — cyrius 6.7.24, and a second hardening pass
 
 Patch. Three things: the pin moves to cyrius 6.7.24, the manifest keeps the

@@ -23,8 +23,11 @@ measures the accessors in isolation:
 | `font_row_runtime_cp` | `kashi_font_row` against a runtime font WITH a Unicode map — binary search through the codepoint→glyph table. |
 | `cp437_from_unicode_ascii` | `kashi_cp437_from_unicode(0x41)` — the Unicode → cell map's ASCII fast path (1.1.0, ADR 0011). |
 | `cp437_from_unicode_high` | `kashi_cp437_from_unicode(0xE7)` — a CP437 high-half codepoint: binary search of the 128-entry reverse index. |
+| `cp437_from_unicode_ext` | `kashi_cp437_from_unicode(0x2014)`: '—', an extension cell in U+2000..U+203F, which skips the binary search (1.4.0, ADR 0013). |
+| `cp437_from_unicode_alias` | `kashi_cp437_from_unicode(0x256D)`: '╭', an alias. The search misses, then the compares for its range answer '┌' (1.4.0). |
+| `cp437_from_unicode_none` | `kashi_cp437_from_unicode(0x0101)`: a codepoint below U+25A1 with no glyph. The search misses, then the compares for its range (1.4.0). |
 | `font_row_builtin_cp` | `kashi_font_row(VGA, 0xE7, row)` — the library face on a built-in with a non-ASCII codepoint: map + core row fetch, per call. |
-| `font_init` | One `kashi_font_init()` — packing the three built-in tables, the 9×16 derivation and the Unicode index (1.1.0). Init-time work, but not a one-off everywhere: dhancha calls it on every bitmap-text draw. |
+| `font_init` | One `kashi_font_init()`: packing the 8×16 and 8×8 tables (270 glyphs each since 1.4.0), deriving the 9×16 from the 8×16, and filling the Unicode index (1.1.0). Init-time work, but not a one-off everywhere: dhancha calls it on every bitmap-text draw. |
 | `load_psf2_512`, `load_psf2_rev_4096`, `load_bdf_256`, `load_pcf_256` | One whole load of a font the bench builds in memory (1.3.0); described under *1.3.0* below. |
 | `glyph_draw_ptr_rt` | One 8×16 glyph of a 512-glyph runtime font with a map: `kashi_font_ptr` once, then `load8` for each of its 16 rows (1.3.1). |
 | `glyph_draw_row_rt` | The same glyph by 16 `kashi_font_row` calls, each looking the codepoint up again (1.3.1). |

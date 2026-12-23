@@ -6,14 +6,24 @@
 > version bump. 1.1.0 (2026-10-09) added one function and one enum
 > group and changed no signature
 > ([ADR 0011](../adr/0011-unicode-to-cp437-and-extension-glyphs.md)).
-> Two results changed with it: `kashi_glyph_encoded` now accepts
-> `0x100..0x101`, and the library face maps a built-in's codepoint (see
+> Two results changed with it: `kashi_glyph_encoded` began to
+> accept the extension cells (`0x100..0x101` then), and the library face maps a built-in's codepoint (see
 > [`accessors.md`](accessors.md)).
 > 1.1.1 (2026-10-13) changed no public symbol: it right-sized the glyph
 > buffers' storage (an internal enum, below). 1.2.0 and 1.2.1
 > (2026-10-29) were toolchain-only and changed nothing here. 1.2.2 fixed
 > one result: `kashi_pcf_cp_to_idx` returns `0 - 1` for a codepoint above
-> U+FFFF, as documented (it used to wrap into the BMP).
+> U+FFFF, as documented (it used to wrap into the BMP). 1.3.0 (2026-10-30)
+> and 1.3.1 (2026-12-23) changed no public symbol, but they changed what some
+> inputs do: files over their cap and special files are refused, BDF is read
+> more strictly, the highest glyph wins for a repeated codepoint, and a font
+> whose table maps no single codepoint no longer falls back to identity
+> ([`loading.md`](loading.md),
+> [ADR 0012](../adr/0012-loader-hardening-maps-and-file-reading.md)). 1.4.0
+> (2026-12-23) added no symbol: `KASHI_EXT_LAST` / `_COUNT` rose, so
+> `kashi_glyph_encoded` accepts `0x100..0x12D`, and 135 codepoints that
+> answered `0` have a glyph
+> ([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)).
 
 This is the full reference for kashi's public surface — 44 public
 functions and 21 enum groups across two faces (freestanding + library).
@@ -60,17 +70,19 @@ programs (the demo binary does it) — just don't try to call
 | [`loading.md`](loading.md) | Runtime font loading | 7 load/register functions |
 | [`accessors.md`](accessors.md) | Reading loaded fonts | 14 accessor + metadata functions (13 entries — the active-font get/set pair shares one) |
 | [`attach.md`](attach.md) | Sidecar Unicode tables | 4 attach functions |
-| [`parsers.md`](parsers.md) | Low-level parser primitives | 7 parser functions + 3 struct shapes |
+| [`parsers.md`](parsers.md) | Low-level parser primitives | 7 parser functions + 5 struct shapes |
 | [`codes.md`](codes.md) | Result codes + constants | 21 enum groups |
 
 ## Stability promise
 
 - **Within 1.x**: no removal or signature change to any documented
-  symbol; no semantic change to documented return values; no removal
-  of any documented constant.
-- **Across major versions**: additive changes only (new functions,
-  new enum members) within the surface. Removals require a major
-  bump.
+  symbol; no removal of any documented constant. New functions and enum
+  members may be added. A documented return value changes only where its
+  page says it may (a codepoint without a glyph can gain one, an alias can
+  move to a glyph of its own: [core.md, Stability](core.md#stability)) or
+  where the CHANGELOG records a fix.
+- **Across major versions**: removals and signature changes are possible,
+  and only there.
 - **Undocumented internal helpers** (anything starting with
   `_kashi_`) are subject to change at any time and should not be
   called by consumers.
@@ -93,7 +105,7 @@ programs (the demo binary does it) — just don't try to call
   numbers the declarations use. They change whenever a cell is added; for
   a glyph's size use `kashi_font_height` × `kashi_font_stride`. Not
   counted among the 21 enum groups.
-- The extension **cell numbers** themselves (`0x100`, `0x101`): get a
+- The extension **cell numbers** themselves (`0x100..0x12D`): get a
   cell from `kashi_cp437_from_unicode`, or enumerate
   `KASHI_EXT_FIRST..KASHI_EXT_LAST`; the block may grow.
 - The bench / test entry points (`tests/kashi.bcyr`,
