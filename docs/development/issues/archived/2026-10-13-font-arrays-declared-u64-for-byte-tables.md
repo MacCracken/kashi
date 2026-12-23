@@ -1,4 +1,4 @@
-# The three glyph tables reserve 8× the bytes they use — 88,592 B of every consumer's image, 7/8 never written — RESOLVED (1.1.1)
+# The three glyph tables reserve 8× the bytes they use — 88,592 B of every consumer's image, 7/8 never written — RESOLVED (1.1.1; ARCHIVED — fixed)
 
 **Status:** ✅ **RESOLVED in kashi 1.1.1** (2026-10-13) — see *Resolution* at the end. Filed 2026-10-13 by agnos (1.57.12, the ZFS write path's ROOM step: agnos spec
 `docs/development/proposals/2026-10-09-zfs-write.md` § k.74 (e)). Measured against kashi **1.1.0** (`93909d0`,
@@ -116,3 +116,8 @@ agnos's 6.6.6.
    the 1.1.0 pin `5544d63f…`, and the demo's output is byte-identical. On agnos's 6.6.6 pin the 1.1.1 core compiles
    freestanding, passes kashi's 454 + 145 assertions, and renders the identical sheet. kashi did not build agnos itself
    (sibling rule). Your `KASHI_REF` bump to 1.1.1 and the console smokes are agnos-side.
+
+## Closed (1.3.1, 2026-12-23)
+
+Archived. Re-checked on cyrius 6.7.24: restoring the 8x sizes fails three "storage" assertions. agnos's `KASHI_REF`
+is at 1.3.0 in `build.sh`, `test.sh` and `bench.sh`, so it has taken the fix and nothing is left open on either side.

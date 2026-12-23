@@ -7,6 +7,16 @@ same runtime registry), [ADR 0003](0003-codepoint-addressing-runtime-fonts.md)
 (uses the same codepoint→glyph map shape), [ADR 0008](0008-bdf-import.md)
 (strict-metrics policy is the analog of strict-BBX)
 
+**Note (1.3.1)**: one statement below is wrong and two describe code that has
+changed ([audit 2026-12-23](../audit/2026-12-23-audit.md), F2, F3, F9).
+- **Wrong:** the 4 MiB cap does not cover "full Unifont". It holds about
+  45,000 glyphs of 16×16 in `bdftopcf`'s default layout, and Unifont mixes two
+  widths, which the uniform-metrics rule refuses anyway.
+- **Changed:** glyph decoding no longer goes through a scratch buffer; each
+  canonical byte is read from its place in the source row.
+- **Changed:** the loader no longer calls `kashi_pcf_cp_to_idx` for every
+  encoded cell; it walks the table once to count and once to store.
+
 ## Context
 
 0.7.0 added [BDF import](0008-bdf-import.md), the X11 *source* bitmap

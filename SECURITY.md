@@ -55,16 +55,26 @@ Security-relevant areas:
   and fuzzed in `tests/kashi.fcyr`. Since 1.3.0 that harness mutates
   generated valid fonts and checks every answer of a valid one against
   what was generated (round-trip oracles), not only that nothing crashed.
-- **Load cost** (1.3.0, audit 2026-10-30 L1 / L2) — every codepoint map
-  and sequence list is built in O(n log n) and searched in O(log n), so no
-  input within the caps can make a load or a lookup quadratic. Before
-  1.3.0 a 256 KiB PSF stalled a load for ~200 s.
+- **Load cost** (audit 2026-10-30 L1 / L2; 2026-12-23 P1) — every
+  codepoint map and sequence list is built in O(n log n) of the table's size
+  and searched in O(log n), so no input within the caps can make a load
+  quadratic. Before 1.3.0 a 256 KiB PSF stalled a load for ~200 s. In 1.3.0
+  a PSF with a few very long ligature sequences still took ~1.4 s, because the
+  sort bounded the number of comparisons and not their length; 1.3.1 bounds
+  both, and a test fails if it regresses.
+- **Load memory** (1.3.0 B2, 1.3.1 B3 / F3 / F4) — the bump heap never gives
+  a block back, so what a file can make a load reserve is bounded by the
+  file's own size, not by the counts it declares: a BDF's store and map stay
+  under half its size, and a PCF that cannot load is refused before anything
+  is allocated for it.
 - **Font files** (1.3.0, L3 – L5, L14) — the `*_file` loaders take only a
   regular file of at most their cap. On Linux they open non-blocking and
   without acquiring a controlling terminal, then fstat the open
   descriptor, so a FIFO, tty or device path is refused at once (the
   CVE-2017-16611 pattern). A larger file is refused, not truncated, and the
-  buffer is sized to the file. Details:
+  buffer is sized to the file. On agnos, Windows and macOS the same cap
+  applies, and since 1.3.1 a missing path costs no memory there either, but a
+  special file can still block. Details:
   [`docs/api/loading.md`](docs/api/loading.md#reading-font-files).
 - **Thread safety** — the freestanding core is safe for concurrent
   readers once initialised; the library face is not thread-safe (audit
@@ -95,7 +105,8 @@ Per [AGNOS first-party standards](https://github.com/MacCracken/agnosticos/blob/
 a security audit pass belongs before every release; kashi runs one as
 its P(-1) step at minor and v1.0 cuts (`CLAUDE.md`), and findings are
 recorded in `docs/audit/YYYY-MM-DD-audit.md`. (1.1.0 and 1.2.0 shipped
-without one; 1.3.0 is that pass.) The audit trail to date:
+without one; 1.3.0 made it up, and 1.3.1 ran a second pass over 1.3.0's own
+code.) The audit trail to date:
 
 - **`docs/audit/2026-05-27-audit.md`** — 0.2.0 P(-1) on the
   freestanding-core accessor surface. Proved memory-safe for the
@@ -121,3 +132,8 @@ without one; 1.3.0 is that pass.) The audit trail to date:
   and half-built records on allocation failure. All fixed except thread
   safety (documented), plus 47-of-57 surviving test mutants answered with
   780 new assertions and round-trip fuzz oracles.
+- **`docs/audit/2026-12-23-audit.md`** — 1.3.1 P(-1) pass over the 1.3.0
+  surface, with the pin move to cyrius 6.7.24. 57 findings, 0 exploitable
+  for code execution. The security ones: 1.3.0's ligature sort was
+  quadratic (a 256 KiB font stalled a load for ~1.4 s), and a BDF could
+  reserve 4.4 bytes of permanent heap per byte of input. Both fixed.

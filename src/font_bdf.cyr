@@ -1,8 +1,9 @@
 # === kashi — BDF (Bitmap Distribution Format) parser ===
 #
 # Self-contained, heapless BDF parser. Same posture as src/font_psf.cyr:
-# load / store intrinsics + arithmetic only — no stdlib, no heap, no allocations. So
-# `cyrius vet src/font_bdf.cyr` must report "no dependencies", and the
+# load / store intrinsics + arithmetic only — no stdlib, no heap, no
+# allocations. So `cyrius vet src/font_bdf.cyr` must report "no dependencies"
+# (it reads an include, not a call: CI also builds the file alone), and the
 # parser fuzzes in isolation (tests/kashi.fcyr).
 #
 # BDF is X11's text source format for bitmap fonts (Terminus, Spleen,
@@ -33,10 +34,13 @@
 #     advances past ENDCHAR. Writes the result kind, codepoint, and
 #     next-position into the 24-byte `gout`:
 #       BG_KIND=0 (OK)   — bitmap written to dest; CP holds the codepoint
-#       BG_KIND=1 (SKIP) — ENCODING was -1; dest is undefined, advance NEXT
+#       BG_KIND=1 (SKIP) — ENCODING was -1 or past U+10FFFF; advance NEXT
 #       BG_KIND=2 (END)  — reached ENDFONT or buffer end; NEXT holds pos
 #     Returns KASHI_BDF_OK on a clean parse (incl. SKIP/END) or
 #     KASHI_BDF_EINVAL / KASHI_BDF_EFORMAT on bad args / malformed BDF.
+#     `dest` holds a glyph only on KASHI_BDF_OK with BG_KIND_OK: rows are
+#     decoded into it before the glyph is known to be good, so after a SKIP
+#     or an error its bytes are undefined.
 
 # --- BDF-specific result codes ---
 #
@@ -99,17 +103,12 @@ enum KashiBdfGOut {
 # Skip ASCII spaces and tabs. Returns the offset of the first non-WS byte
 # at or after `pos` (or `end`). Pure: only load8 + arithmetic.
 fn _kashi_bdf_ws(buf, pos, end) {
-    var done = 0;
-    while (done == 0) {
-        if (pos >= end) { done = 1; }
-        if (done == 0) {
-            var c = load8(buf + pos);
-            if (c == 0x20) { pos = pos + 1; }
-            if (c == 0x09) { pos = pos + 1; }
-            if (c != 0x20) {
-                if (c != 0x09) { done = 1; }
-            }
+    while (pos < end) {
+        var c = load8(buf + pos);
+        if (c != 0x20) {
+            if (c != 0x09) { return pos; }
         }
+        pos = pos + 1;
     }
     return pos;
 }
@@ -117,13 +116,9 @@ fn _kashi_bdf_ws(buf, pos, end) {
 # Offset of the next newline (\n) at or after `pos`. Returns `end` if no
 # newline before the end of the buffer.
 fn _kashi_bdf_eol(buf, pos, end) {
-    var done = 0;
-    while (done == 0) {
-        if (pos >= end) { done = 1; }
-        if (done == 0) {
-            if (load8(buf + pos) == 0x0A) { done = 1; }
-            if (done == 0) { pos = pos + 1; }
-        }
+    while (pos < end) {
+        if (load8(buf + pos) == 0x0A) { return pos; }
+        pos = pos + 1;
     }
     return pos;
 }
@@ -199,151 +194,91 @@ fn _kashi_bdf_int(buf, pos, end, out) {
     return 1;
 }
 
-# Parse one hex nybble. Returns 0..15 on success, 0 - 1 on non-hex.
+# One hex digit's value 0..15, or 16 for anything else.
 fn _kashi_bdf_nyb(c) {
-    if (c >= 0x30) {
-        if (c <= 0x39) { return c - 0x30; }
+    if (c < 0x30) { return 16; }
+    if (c <= 0x39) { return c - 0x30; }
+    c = (c | 0x20) - 0x57;          # 'A'..'F' and 'a'..'f' -> 10..15
+    if (c < 10) { return 16; }
+    if (c > 15) { return 16; }
+    return c;
+}
+
+# --- Line classification ---
+
+# What a line starts with. COMMENT is told apart from the lines a glyph
+# skips (OTHER) because it alone may also stand among BITMAP's rows.
+# Internal.
+enum _KashiBdfLine {
+    _KASHI_BDF_L_OTHER = 0;         # anything else (FONT, SIZE, SWIDTH, a hex row...)
+    _KASHI_BDF_L_BLANK = 1;
+    _KASHI_BDF_L_STARTFONT = 2;
+    _KASHI_BDF_L_FONTBOUNDINGBOX = 3;
+    _KASHI_BDF_L_STARTPROPERTIES = 4;
+    _KASHI_BDF_L_ENDPROPERTIES = 5;
+    _KASHI_BDF_L_CHARS = 6;
+    _KASHI_BDF_L_STARTCHAR = 7;
+    _KASHI_BDF_L_ENCODING = 8;
+    _KASHI_BDF_L_BBX = 9;
+    _KASHI_BDF_L_BITMAP = 10;
+    _KASHI_BDF_L_ENDCHAR = 11;
+    _KASHI_BDF_L_ENDFONT = 12;
+    _KASHI_BDF_L_COMMENT = 13;
+}
+
+# `tok` if buf[pos..] starts with the `n`-byte keyword `kw` followed by a
+# word boundary (whitespace or end-of-line/buffer), else OTHER (0).
+fn _kashi_bdf_kw(buf, pos, end, kw, n, tok) {
+    if (pos + n > end) { return 0; }
+    var i = 0;
+    while (i < n) {
+        if (load8(buf + pos + i) != load8(kw + i)) { return 0; }
+        i = i + 1;
     }
-    if (c >= 0x41) {
-        if (c <= 0x46) { return c - 0x41 + 10; }
+    if (_kashi_bdf_after_kw(buf, pos + n, end) == 0) { return 0; }
+    return tok;
+}
+
+# Classify the line whose first non-blank byte is at `pos` (< end). The
+# first byte and one more pick the only keyword the line can be, so a line
+# is compared with at most one keyword.
+fn _kashi_bdf_line(buf, pos, end) {
+    var c = load8(buf + pos);
+    if (c == 0x0A) { return _KASHI_BDF_L_BLANK; }
+    if (c == 0x0D) { return _KASHI_BDF_L_BLANK; }
+    if (c == 0x45) {                # E, told apart by the 4th byte
+        if (pos + 7 > end) { return _KASHI_BDF_L_OTHER; }
+        c = load8(buf + pos + 3);
+        if (c == 0x43) { return _kashi_bdf_kw(buf, pos, end, "ENDCHAR", 7, _KASHI_BDF_L_ENDCHAR); }
+        if (c == 0x4F) { return _kashi_bdf_kw(buf, pos, end, "ENCODING", 8, _KASHI_BDF_L_ENCODING); }
+        if (c == 0x46) { return _kashi_bdf_kw(buf, pos, end, "ENDFONT", 7, _KASHI_BDF_L_ENDFONT); }
+        if (c == 0x50) { return _kashi_bdf_kw(buf, pos, end, "ENDPROPERTIES", 13, _KASHI_BDF_L_ENDPROPERTIES); }
+        return _KASHI_BDF_L_OTHER;
     }
-    if (c >= 0x61) {
-        if (c <= 0x66) { return c - 0x61 + 10; }
+    if (c == 0x42) {                # B, by the 2nd
+        if (pos + 3 > end) { return _KASHI_BDF_L_OTHER; }
+        c = load8(buf + pos + 1);
+        if (c == 0x42) { return _kashi_bdf_kw(buf, pos, end, "BBX", 3, _KASHI_BDF_L_BBX); }
+        if (c == 0x49) { return _kashi_bdf_kw(buf, pos, end, "BITMAP", 6, _KASHI_BDF_L_BITMAP); }
+        return _KASHI_BDF_L_OTHER;
     }
-    return 0 - 1;
-}
-
-# Parse one hex byte (two hex characters) at `pos`. Returns 0..255 on
-# success, 0 - 1 on non-hex / truncated.
-fn _kashi_bdf_hex(buf, pos, end) {
-    if (pos + 2 > end) { return 0 - 1; }
-    var h = _kashi_bdf_nyb(load8(buf + pos));
-    var l = _kashi_bdf_nyb(load8(buf + pos + 1));
-    if (h < 0) { return 0 - 1; }
-    if (l < 0) { return 0 - 1; }
-    return (h << 4) | l;
-}
-
-# --- Keyword recognizers (line-start, word-bounded) ---
-#
-# Each returns 1 if buf[pos..] starts with the named keyword followed by a
-# word boundary (whitespace or end-of-line/buffer), else 0. Verbose
-# per-keyword expansion keeps the parser pure (no module-scope keyword
-# tables, no init function, no string-literal dependency). Order is the
-# order of first appearance in a well-formed BDF.
-
-fn _kashi_bdf_is_startfont(buf, pos, end) {
-    if (pos + 9 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x53) { return 0; }   # S
-    if (load8(buf + pos + 1) != 0x54) { return 0; }   # T
-    if (load8(buf + pos + 2) != 0x41) { return 0; }   # A
-    if (load8(buf + pos + 3) != 0x52) { return 0; }   # R
-    if (load8(buf + pos + 4) != 0x54) { return 0; }   # T
-    if (load8(buf + pos + 5) != 0x46) { return 0; }   # F
-    if (load8(buf + pos + 6) != 0x4F) { return 0; }   # O
-    if (load8(buf + pos + 7) != 0x4E) { return 0; }   # N
-    if (load8(buf + pos + 8) != 0x54) { return 0; }   # T
-    return _kashi_bdf_after_kw(buf, pos + 9, end);
-}
-
-fn _kashi_bdf_is_fontboundingbox(buf, pos, end) {
-    if (pos + 15 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x46) { return 0; }   # F
-    if (load8(buf + pos + 1) != 0x4F) { return 0; }   # O
-    if (load8(buf + pos + 2) != 0x4E) { return 0; }   # N
-    if (load8(buf + pos + 3) != 0x54) { return 0; }   # T
-    if (load8(buf + pos + 4) != 0x42) { return 0; }   # B
-    if (load8(buf + pos + 5) != 0x4F) { return 0; }   # O
-    if (load8(buf + pos + 6) != 0x55) { return 0; }   # U
-    if (load8(buf + pos + 7) != 0x4E) { return 0; }   # N
-    if (load8(buf + pos + 8) != 0x44) { return 0; }   # D
-    if (load8(buf + pos + 9) != 0x49) { return 0; }   # I
-    if (load8(buf + pos + 10) != 0x4E) { return 0; }  # N
-    if (load8(buf + pos + 11) != 0x47) { return 0; }  # G
-    if (load8(buf + pos + 12) != 0x42) { return 0; }  # B
-    if (load8(buf + pos + 13) != 0x4F) { return 0; }  # O
-    if (load8(buf + pos + 14) != 0x58) { return 0; }  # X
-    return _kashi_bdf_after_kw(buf, pos + 15, end);
-}
-
-fn _kashi_bdf_is_chars(buf, pos, end) {
-    if (pos + 5 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x43) { return 0; }   # C
-    if (load8(buf + pos + 1) != 0x48) { return 0; }   # H
-    if (load8(buf + pos + 2) != 0x41) { return 0; }   # A
-    if (load8(buf + pos + 3) != 0x52) { return 0; }   # R
-    if (load8(buf + pos + 4) != 0x53) { return 0; }   # S
-    return _kashi_bdf_after_kw(buf, pos + 5, end);
-}
-
-fn _kashi_bdf_is_startchar(buf, pos, end) {
-    if (pos + 9 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x53) { return 0; }   # S
-    if (load8(buf + pos + 1) != 0x54) { return 0; }   # T
-    if (load8(buf + pos + 2) != 0x41) { return 0; }   # A
-    if (load8(buf + pos + 3) != 0x52) { return 0; }   # R
-    if (load8(buf + pos + 4) != 0x54) { return 0; }   # T
-    if (load8(buf + pos + 5) != 0x43) { return 0; }   # C
-    if (load8(buf + pos + 6) != 0x48) { return 0; }   # H
-    if (load8(buf + pos + 7) != 0x41) { return 0; }   # A
-    if (load8(buf + pos + 8) != 0x52) { return 0; }   # R
-    return _kashi_bdf_after_kw(buf, pos + 9, end);
-}
-
-fn _kashi_bdf_is_encoding(buf, pos, end) {
-    if (pos + 8 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x45) { return 0; }   # E
-    if (load8(buf + pos + 1) != 0x4E) { return 0; }   # N
-    if (load8(buf + pos + 2) != 0x43) { return 0; }   # C
-    if (load8(buf + pos + 3) != 0x4F) { return 0; }   # O
-    if (load8(buf + pos + 4) != 0x44) { return 0; }   # D
-    if (load8(buf + pos + 5) != 0x49) { return 0; }   # I
-    if (load8(buf + pos + 6) != 0x4E) { return 0; }   # N
-    if (load8(buf + pos + 7) != 0x47) { return 0; }   # G
-    return _kashi_bdf_after_kw(buf, pos + 8, end);
-}
-
-fn _kashi_bdf_is_bbx(buf, pos, end) {
-    if (pos + 3 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x42) { return 0; }   # B
-    if (load8(buf + pos + 1) != 0x42) { return 0; }   # B
-    if (load8(buf + pos + 2) != 0x58) { return 0; }   # X
-    return _kashi_bdf_after_kw(buf, pos + 3, end);
-}
-
-fn _kashi_bdf_is_bitmap(buf, pos, end) {
-    if (pos + 6 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x42) { return 0; }   # B
-    if (load8(buf + pos + 1) != 0x49) { return 0; }   # I
-    if (load8(buf + pos + 2) != 0x54) { return 0; }   # T
-    if (load8(buf + pos + 3) != 0x4D) { return 0; }   # M
-    if (load8(buf + pos + 4) != 0x41) { return 0; }   # A
-    if (load8(buf + pos + 5) != 0x50) { return 0; }   # P
-    return _kashi_bdf_after_kw(buf, pos + 6, end);
-}
-
-fn _kashi_bdf_is_endchar(buf, pos, end) {
-    if (pos + 7 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x45) { return 0; }   # E
-    if (load8(buf + pos + 1) != 0x4E) { return 0; }   # N
-    if (load8(buf + pos + 2) != 0x44) { return 0; }   # D
-    if (load8(buf + pos + 3) != 0x43) { return 0; }   # C
-    if (load8(buf + pos + 4) != 0x48) { return 0; }   # H
-    if (load8(buf + pos + 5) != 0x41) { return 0; }   # A
-    if (load8(buf + pos + 6) != 0x52) { return 0; }   # R
-    return _kashi_bdf_after_kw(buf, pos + 7, end);
-}
-
-fn _kashi_bdf_is_endfont(buf, pos, end) {
-    if (pos + 7 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x45) { return 0; }   # E
-    if (load8(buf + pos + 1) != 0x4E) { return 0; }   # N
-    if (load8(buf + pos + 2) != 0x44) { return 0; }   # D
-    if (load8(buf + pos + 3) != 0x46) { return 0; }   # F
-    if (load8(buf + pos + 4) != 0x4F) { return 0; }   # O
-    if (load8(buf + pos + 5) != 0x4E) { return 0; }   # N
-    if (load8(buf + pos + 6) != 0x54) { return 0; }   # T
-    return _kashi_bdf_after_kw(buf, pos + 7, end);
+    if (c == 0x53) {                # S, by the 6th
+        if (pos + 9 > end) { return _KASHI_BDF_L_OTHER; }
+        c = load8(buf + pos + 5);
+        if (c == 0x43) { return _kashi_bdf_kw(buf, pos, end, "STARTCHAR", 9, _KASHI_BDF_L_STARTCHAR); }
+        if (c == 0x46) { return _kashi_bdf_kw(buf, pos, end, "STARTFONT", 9, _KASHI_BDF_L_STARTFONT); }
+        if (c == 0x50) { return _kashi_bdf_kw(buf, pos, end, "STARTPROPERTIES", 15, _KASHI_BDF_L_STARTPROPERTIES); }
+        return _KASHI_BDF_L_OTHER;
+    }
+    if (c == 0x43) {                # C, by the 2nd
+        if (pos + 5 > end) { return _KASHI_BDF_L_OTHER; }
+        c = load8(buf + pos + 1);
+        if (c == 0x48) { return _kashi_bdf_kw(buf, pos, end, "CHARS", 5, _KASHI_BDF_L_CHARS); }
+        if (c == 0x4F) { return _kashi_bdf_kw(buf, pos, end, "COMMENT", 7, _KASHI_BDF_L_COMMENT); }
+        return _KASHI_BDF_L_OTHER;
+    }
+    if (c == 0x46) { return _kashi_bdf_kw(buf, pos, end, "FONTBOUNDINGBOX", 15, _KASHI_BDF_L_FONTBOUNDINGBOX); }
+    return _KASHI_BDF_L_OTHER;
 }
 
 # 1 if an ENDFONT line follows `pos` before any STARTCHAR, else 0. The
@@ -355,49 +290,26 @@ fn _kashi_bdf_has_endfont(buf, pos, end) {
     while (p < end) {
         var ls = _kashi_bdf_ws(buf, p, end);
         if (ls >= end) { return 0; }
-        if (_kashi_bdf_is_endfont(buf, ls, end) == 1) { return 1; }
-        if (_kashi_bdf_is_startchar(buf, ls, end) == 1) { return 0; }
+        var k = _kashi_bdf_line(buf, ls, end);
+        if (k == _KASHI_BDF_L_ENDFONT) { return 1; }
+        if (k == _KASHI_BDF_L_STARTCHAR) { return 0; }
         p = _kashi_bdf_next_line(buf, ls, end);
     }
     return 0;
 }
 
-fn _kashi_bdf_is_startprops(buf, pos, end) {
-    if (pos + 15 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x53) { return 0; }   # S
-    if (load8(buf + pos + 1) != 0x54) { return 0; }   # T
-    if (load8(buf + pos + 2) != 0x41) { return 0; }   # A
-    if (load8(buf + pos + 3) != 0x52) { return 0; }   # R
-    if (load8(buf + pos + 4) != 0x54) { return 0; }   # T
-    if (load8(buf + pos + 5) != 0x50) { return 0; }   # P
-    if (load8(buf + pos + 6) != 0x52) { return 0; }   # R
-    if (load8(buf + pos + 7) != 0x4F) { return 0; }   # O
-    if (load8(buf + pos + 8) != 0x50) { return 0; }   # P
-    if (load8(buf + pos + 9) != 0x45) { return 0; }   # E
-    if (load8(buf + pos + 10) != 0x52) { return 0; }  # R
-    if (load8(buf + pos + 11) != 0x54) { return 0; }  # T
-    if (load8(buf + pos + 12) != 0x49) { return 0; }  # I
-    if (load8(buf + pos + 13) != 0x45) { return 0; }  # E
-    if (load8(buf + pos + 14) != 0x53) { return 0; }  # S
-    return _kashi_bdf_after_kw(buf, pos + 15, end);
-}
-
-fn _kashi_bdf_is_endprops(buf, pos, end) {
-    if (pos + 13 > end) { return 0; }
-    if (load8(buf + pos + 0) != 0x45) { return 0; }   # E
-    if (load8(buf + pos + 1) != 0x4E) { return 0; }   # N
-    if (load8(buf + pos + 2) != 0x44) { return 0; }   # D
-    if (load8(buf + pos + 3) != 0x50) { return 0; }   # P
-    if (load8(buf + pos + 4) != 0x52) { return 0; }   # R
-    if (load8(buf + pos + 5) != 0x4F) { return 0; }   # O
-    if (load8(buf + pos + 6) != 0x50) { return 0; }   # P
-    if (load8(buf + pos + 7) != 0x45) { return 0; }   # E
-    if (load8(buf + pos + 8) != 0x52) { return 0; }   # R
-    if (load8(buf + pos + 9) != 0x54) { return 0; }   # T
-    if (load8(buf + pos + 10) != 0x49) { return 0; }  # I
-    if (load8(buf + pos + 11) != 0x45) { return 0; }  # E
-    if (load8(buf + pos + 12) != 0x53) { return 0; }  # S
-    return _kashi_bdf_after_kw(buf, pos + 13, end);
+# Read `n` integers of one line, starting at `pos`, into the i64 array
+# `vals`. Returns 1, or 0 if a field is missing or malformed. Internal.
+fn _kashi_bdf_ints(buf, pos, end, vals, n) {
+    var nint[16];
+    var i = 0;
+    while (i < n) {
+        if (_kashi_bdf_int(buf, _kashi_bdf_ws(buf, pos, end), end, &nint) == 0) { return 0; }
+        store64(vals + i * 8, load64(&nint + 0));
+        pos = load64(&nint + 8);
+        i = i + 1;
+    }
+    return 1;
 }
 
 # --- Header parsing ---
@@ -408,14 +320,13 @@ fn _kashi_bdf_is_endprops(buf, pos, end) {
 # malformed (no ENDPROPERTIES before buffer end). Internal.
 fn _kashi_bdf_skip_props(buf, pos, end) {
     var p = _kashi_bdf_next_line(buf, pos, end);
-    var done = 0;
-    while (done == 0) {
-        if (p >= end) { return 0 - 1; }
+    while (p < end) {
         var ls = _kashi_bdf_ws(buf, p, end);
-        if (_kashi_bdf_is_endprops(buf, ls, end) == 1) {
+        if (ls >= end) { return 0 - 1; }
+        if (_kashi_bdf_line(buf, ls, end) == _KASHI_BDF_L_ENDPROPERTIES) {
             return _kashi_bdf_next_line(buf, ls, end);
         }
-        p = _kashi_bdf_next_line(buf, p, end);
+        p = _kashi_bdf_next_line(buf, ls, end);
     }
     return 0 - 1;
 }
@@ -440,148 +351,60 @@ fn kashi_bdf_parse_header(buf, len, hdr, ctx) {
     store64(ctx + BDF_CTX_X, 0);
     store64(ctx + BDF_CTX_Y, 0);
 
-    # Track what we have seen.
     var saw_startfont = 0;
-    var saw_fbb = 0;
     var saw_chars = 0;
-    var width = 0;
-    var height = 0;
-    var fbb_x = 0;
-    var fbb_y = 0;
     var count = 0;
-    var dataoff = 0;
-
-    # Walk lines until first STARTCHAR (or end / error).
+    var width = 0;        # 0 until FONTBOUNDINGBOX is seen
+    var height = 0;
+    var box[32];          # w, h, xoff, yoff
     var p = 0;
-    var done = 0;
-    var rc = KASHI_BDF_EFORMAT;
-    var nint[16];
+    var dataoff = 0 - 1;
 
-    while (done == 0) {
-        if (p >= len) { done = 1; }
-        if (done == 0) {
-            var ls = _kashi_bdf_ws(buf, p, len);
-            if (ls >= len) { done = 1; }
-            if (done == 0) {
-                var c0 = load8(buf + ls);
-                var advanced = 0;
-                # Blank lines (LF or CR at the first non-WS position).
-                if (c0 == 0x0A) {
-                    p = _kashi_bdf_next_line(buf, ls, len);
-                    advanced = 1;
-                }
-                if (c0 == 0x0D) {
-                    p = _kashi_bdf_next_line(buf, ls, len);
-                    advanced = 1;
-                }
-                # Classify the line. Each matcher both sets `advanced` and
-                # updates `p`; the bottom fallthrough only fires if NO matcher
-                # matched (handles leading-whitespace lines correctly — a
-                # bare `p == ls` check would not advance for those).
-                if (advanced == 0) {
-                    if (_kashi_bdf_is_startfont(buf, ls, len) == 1) {
-                        # 1.3.0 (audit 2026-10-30, B5): a header keyword that
-                        # repeats is malformed, not "last one wins" (the F8
-                        # duplicate-table rule, applied to BDF).
-                        if (saw_startfont == 1) { done = 1; }
-                        saw_startfont = 1;
-                        p = _kashi_bdf_next_line(buf, ls, len);
-                        advanced = 1;
-                    }
-                }
-                if (saw_startfont == 0) {
-                    if (advanced == 0) {
-                        # First non-blank line must be STARTFONT.
-                        done = 1;
-                    }
-                }
-                if (done == 0) {
-                    if (advanced == 0) {
-                        if (_kashi_bdf_is_fontboundingbox(buf, ls, len) == 1) {
-                            advanced = 1;
-                            if (saw_fbb == 1) { done = 1; }
-                            var q = _kashi_bdf_ws(buf, ls + 15, len);
-                            if (_kashi_bdf_int(buf, q, len, &nint) == 0) { done = 1; }
-                            if (done == 0) {
-                                width = load64(&nint + 0);
-                                q = _kashi_bdf_ws(buf, load64(&nint + 8), len);
-                                if (_kashi_bdf_int(buf, q, len, &nint) == 0) { done = 1; }
-                            }
-                            if (done == 0) {
-                                height = load64(&nint + 0);
-                                q = _kashi_bdf_ws(buf, load64(&nint + 8), len);
-                                if (_kashi_bdf_int(buf, q, len, &nint) == 0) { done = 1; }
-                            }
-                            if (done == 0) {
-                                fbb_x = load64(&nint + 0);
-                                q = _kashi_bdf_ws(buf, load64(&nint + 8), len);
-                                if (_kashi_bdf_int(buf, q, len, &nint) == 0) { done = 1; }
-                            }
-                            if (done == 0) {
-                                fbb_y = load64(&nint + 0);
-                                if (width < 1) { done = 1; }
-                                if (width > KASHI_BDF_MAX_WIDTH) { done = 1; }
-                                if (height < 1) { done = 1; }
-                                if (height > KASHI_BDF_MAX_HEIGHT) { done = 1; }
-                            }
-                            if (done == 0) {
-                                saw_fbb = 1;
-                                p = _kashi_bdf_next_line(buf, ls, len);
-                            }
-                        }
-                    }
-                    if (advanced == 0) {
-                        if (_kashi_bdf_is_startprops(buf, ls, len) == 1) {
-                            advanced = 1;
-                            var np = _kashi_bdf_skip_props(buf, ls, len);
-                            if (np < 0) { done = 1; }
-                            if (done == 0) { p = np; }
-                        }
-                    }
-                    if (advanced == 0) {
-                        if (_kashi_bdf_is_chars(buf, ls, len) == 1) {
-                            advanced = 1;
-                            if (saw_fbb == 0) { done = 1; }
-                            if (saw_chars == 1) { done = 1; }
-                            if (done == 0) {
-                                var q = _kashi_bdf_ws(buf, ls + 5, len);
-                                if (_kashi_bdf_int(buf, q, len, &nint) == 0) { done = 1; }
-                                if (done == 0) {
-                                    count = load64(&nint + 0);
-                                    if (count < 1) { done = 1; }
-                                    if (count > KASHI_BDF_MAX_COUNT) { done = 1; }
-                                }
-                            }
-                            if (done == 0) {
-                                saw_chars = 1;
-                                p = _kashi_bdf_next_line(buf, ls, len);
-                            }
-                        }
-                    }
-                    if (advanced == 0) {
-                        if (_kashi_bdf_is_startchar(buf, ls, len) == 1) {
-                            advanced = 1;
-                            if (saw_fbb == 0) { done = 1; }
-                            if (saw_chars == 0) { done = 1; }
-                            if (done == 0) {
-                                dataoff = ls;
-                                rc = KASHI_BDF_OK;
-                                done = 1;
-                            }
-                        }
-                    }
-                    if (done == 0) {
-                        if (advanced == 0) {
-                            # Unrecognized line (FONT, SIZE, COMMENT, etc.).
-                            p = _kashi_bdf_next_line(buf, ls, len);
-                        }
-                    }
-                }
-            }
+    # Walk lines until the first STARTCHAR.
+    while (dataoff < 0) {
+        var ls = _kashi_bdf_ws(buf, p, len);
+        if (ls >= len) { return KASHI_BDF_EFORMAT; }
+        var k = _kashi_bdf_line(buf, ls, len);
+        p = _kashi_bdf_next_line(buf, ls, len);
+        # The first non-blank line must be STARTFONT. A header keyword that
+        # repeats is malformed (1.3.0, audit 2026-10-30, B5).
+        if (k == _KASHI_BDF_L_STARTFONT) {
+            if (saw_startfont == 1) { return KASHI_BDF_EFORMAT; }
+            saw_startfont = 1;
+        }
+        if (saw_startfont == 0) {
+            if (k != _KASHI_BDF_L_BLANK) { return KASHI_BDF_EFORMAT; }
+        }
+        if (k == _KASHI_BDF_L_FONTBOUNDINGBOX) {
+            if (width != 0) { return KASHI_BDF_EFORMAT; }
+            if (_kashi_bdf_ints(buf, ls + 15, len, &box, 4) == 0) { return KASHI_BDF_EFORMAT; }
+            width = load64(&box + 0);
+            height = load64(&box + 8);
+            if (width < 1) { return KASHI_BDF_EFORMAT; }
+            if (width > KASHI_BDF_MAX_WIDTH) { return KASHI_BDF_EFORMAT; }
+            if (height < 1) { return KASHI_BDF_EFORMAT; }
+            if (height > KASHI_BDF_MAX_HEIGHT) { return KASHI_BDF_EFORMAT; }
+        }
+        if (k == _KASHI_BDF_L_STARTPROPERTIES) {
+            p = _kashi_bdf_skip_props(buf, ls, len);
+            if (p < 0) { return KASHI_BDF_EFORMAT; }
+        }
+        if (k == _KASHI_BDF_L_CHARS) {
+            if (width == 0) { return KASHI_BDF_EFORMAT; }
+            if (saw_chars == 1) { return KASHI_BDF_EFORMAT; }
+            saw_chars = 1;
+            var nch[8];
+            if (_kashi_bdf_ints(buf, ls + 5, len, &nch, 1) == 0) { return KASHI_BDF_EFORMAT; }
+            count = load64(&nch);
+            if (count < 1) { return KASHI_BDF_EFORMAT; }
+            if (count > KASHI_BDF_MAX_COUNT) { return KASHI_BDF_EFORMAT; }
+        }
+        if (k == _KASHI_BDF_L_ENDFONT) { return KASHI_BDF_EFORMAT; }
+        if (k == _KASHI_BDF_L_STARTCHAR) {
+            if (saw_chars == 0) { return KASHI_BDF_EFORMAT; }
+            dataoff = ls;
         }
     }
-
-    if (rc != KASHI_BDF_OK) { return rc; }
 
     var stride = (width + 7) / 8;
     var charsize = height * stride;
@@ -594,8 +417,8 @@ fn kashi_bdf_parse_header(buf, len, hdr, ctx) {
     store64(hdr + BDF_PH_UNIOFF, 0);
     store64(ctx + BDF_CTX_W, width);
     store64(ctx + BDF_CTX_H, height);
-    store64(ctx + BDF_CTX_X, fbb_x);
-    store64(ctx + BDF_CTX_Y, fbb_y);
+    store64(ctx + BDF_CTX_X, load64(&box + 16));
+    store64(ctx + BDF_CTX_Y, load64(&box + 24));
     return KASHI_BDF_OK;
 }
 
@@ -607,19 +430,21 @@ fn kashi_bdf_parse_header(buf, len, hdr, ctx) {
 # missing terminator).
 fn _kashi_bdf_decode_row(buf, pos, end, stride, dest) {
     var p = _kashi_bdf_ws(buf, pos, end);
+    if (p + stride * 2 > end) { return 0 - 1; }
     var i = 0;
-    var done = 0;
-    while (done == 0) {
-        if (i >= stride) { done = 1; }
-        if (done == 0) {
-            var b = _kashi_bdf_hex(buf, p, end);
-            if (b < 0) { return 0 - 1; }
-            store8(dest + i, b);
-            p = p + 2;
-            i = i + 1;
-        }
+    while (i < stride) {
+        var h = _kashi_bdf_nyb(load8(buf + p));
+        var l = _kashi_bdf_nyb(load8(buf + p + 1));
+        if ((h | l) > 15) { return 0 - 1; }
+        store8(dest + i, (h << 4) | l);
+        p = p + 2;
+        i = i + 1;
     }
-    # After the last hex pair, expect optional WS then newline or EOF.
+    # After the last hex pair, expect optional WS then newline or EOF. The
+    # newline is nearly always next.
+    if (p < end) {
+        if (load8(buf + p) == 0x0A) { return p + 1; }
+    }
     p = _kashi_bdf_ws(buf, p, end);
     if (p >= end) { return p; }
     var c = load8(buf + p);
@@ -653,48 +478,27 @@ fn kashi_bdf_next_glyph(buf, pos, end, ctx, dest, dest_size, gout) {
     if (fbb_h > KASHI_BDF_MAX_HEIGHT) { return KASHI_BDF_EINVAL; }
     var stride = (fbb_w + 7) / 8;
     var need = fbb_h * stride;
-    if (dest_size < need) {
-        if (dest != 0) { return KASHI_BDF_EINVAL; }
-        # dest == 0 is allowed only if we're going to SKIP — but we don't
-        # know that yet. Conservative: require a buffer large enough.
-        return KASHI_BDF_EINVAL;
-    }
+    if (dest_size < need) { return KASHI_BDF_EINVAL; }
     if (dest == 0) { return KASHI_BDF_EINVAL; }
 
     # Scan forward for STARTCHAR or ENDFONT.
     var p = pos;
     var found = 0;
-    var nint[16];
-    var done_scan = 0;
-    while (done_scan == 0) {
-        if (p >= end) { done_scan = 1; }
-        if (done_scan == 0) {
-            var ls = _kashi_bdf_ws(buf, p, end);
-            if (ls >= end) { done_scan = 1; }
-            if (done_scan == 0) {
-                if (_kashi_bdf_is_startchar(buf, ls, end) == 1) {
-                    p = _kashi_bdf_next_line(buf, ls, end);
-                    found = 1;
-                    done_scan = 1;
-                }
-                if (done_scan == 0) {
-                    if (_kashi_bdf_is_endfont(buf, ls, end) == 1) {
-                        # No more glyphs.
-                        store64(gout + BG_KIND, BG_KIND_END);
-                        store64(gout + BG_NEXT, _kashi_bdf_next_line(buf, ls, end));
-                        return KASHI_BDF_OK;
-                    }
-                    p = _kashi_bdf_next_line(buf, ls, end);
-                }
-            }
+    while (found == 0) {
+        var ls = _kashi_bdf_ws(buf, p, end);
+        if (ls >= end) {
+            # Reached end without STARTCHAR or ENDFONT — that's OK (callers
+            # may pass partial buffers); report END at end.
+            store64(gout + BG_NEXT, end);
+            return KASHI_BDF_OK;
         }
-    }
-    if (found == 0) {
-        # Reached end without STARTCHAR or ENDFONT — that's OK (callers
-        # may pass partial buffers); report END at end.
-        store64(gout + BG_KIND, BG_KIND_END);
-        store64(gout + BG_NEXT, end);
-        return KASHI_BDF_OK;
+        var k = _kashi_bdf_line(buf, ls, end);
+        p = _kashi_bdf_next_line(buf, ls, end);
+        if (k == _KASHI_BDF_L_ENDFONT) {
+            store64(gout + BG_NEXT, p);
+            return KASHI_BDF_OK;
+        }
+        if (k == _KASHI_BDF_L_STARTCHAR) { found = 1; }
     }
 
     # Inside a STARTCHAR..ENDCHAR block. Need ENCODING, BBX, BITMAP rows,
@@ -703,123 +507,68 @@ fn kashi_bdf_next_glyph(buf, pos, end, ctx, dest, dest_size, gout) {
     var saw_encoding = 0;
     var saw_bbx = 0;
     var saw_bitmap = 0;
-    var saw_endchar = 0;
-    var skip = 0;
-    var blockend = 0;
     var inblock = 1;
+    var box[32];
     while (inblock == 1) {
-        if (p >= end) { return KASHI_BDF_EFORMAT; }
         var ls = _kashi_bdf_ws(buf, p, end);
         if (ls >= end) { return KASHI_BDF_EFORMAT; }
-        var c0 = load8(buf + ls);
-        var advanced = 0;
-        # Blank-line paths.
-        if (c0 == 0x0A) {
-            p = _kashi_bdf_next_line(buf, ls, end);
-            advanced = 1;
-        }
-        if (c0 == 0x0D) {
-            p = _kashi_bdf_next_line(buf, ls, end);
-            advanced = 1;
-        }
-        if (advanced == 0) {
-            if (_kashi_bdf_is_endchar(buf, ls, end) == 1) {
-                saw_endchar = 1;
-                blockend = _kashi_bdf_next_line(buf, ls, end);
-                inblock = 0;
-                advanced = 1;
-            }
-        }
+        var k = _kashi_bdf_line(buf, ls, end);
+        p = _kashi_bdf_next_line(buf, ls, end);
+        if (k == _KASHI_BDF_L_ENDCHAR) { inblock = 0; }
         # 1.3.0 (audit 2026-10-30, B3): BITMAP's rows run to ENDCHAR. Any
         # other line after them — an extra row, junk, or a keyword such as a
         # late ENCODING — is malformed. (They used to be skipped or parsed.)
-        if (inblock == 1) {
-            if (advanced == 0) {
-                if (saw_bitmap == 1) { return KASHI_BDF_EFORMAT; }
+        # A COMMENT carries no data, and is let through again (1.3.1; it was
+        # refused by 1.3.0 only).
+        if (saw_bitmap == 1) {
+            if (inblock == 1) {
+                if (k != _KASHI_BDF_L_BLANK) {
+                    if (k != _KASHI_BDF_L_COMMENT) { return KASHI_BDF_EFORMAT; }
+                }
             }
         }
-        if (inblock == 1) {
-            if (advanced == 0) {
-                if (_kashi_bdf_is_encoding(buf, ls, end) == 1) {
-                    advanced = 1;
-                    if (saw_encoding == 1) { return KASHI_BDF_EFORMAT; }
-                    var q = _kashi_bdf_ws(buf, ls + 8, end);
-                    if (_kashi_bdf_int(buf, q, end, &nint) == 0) { return KASHI_BDF_EFORMAT; }
-                    cp = load64(&nint + 0);
-                    saw_encoding = 1;
-                    if (cp < 0) { skip = 1; }
-                    if (cp > 0x10FFFF) { skip = 1; }
-                    p = _kashi_bdf_next_line(buf, ls, end);
-                }
-            }
-            if (advanced == 0) {
-                if (_kashi_bdf_is_bbx(buf, ls, end) == 1) {
-                    advanced = 1;
-                    if (saw_bbx == 1) { return KASHI_BDF_EFORMAT; }
-                    var q2 = _kashi_bdf_ws(buf, ls + 3, end);
-                    if (_kashi_bdf_int(buf, q2, end, &nint) == 0) { return KASHI_BDF_EFORMAT; }
-                    var bw = load64(&nint + 0);
-                    q2 = _kashi_bdf_ws(buf, load64(&nint + 8), end);
-                    if (_kashi_bdf_int(buf, q2, end, &nint) == 0) { return KASHI_BDF_EFORMAT; }
-                    var bh = load64(&nint + 0);
-                    q2 = _kashi_bdf_ws(buf, load64(&nint + 8), end);
-                    if (_kashi_bdf_int(buf, q2, end, &nint) == 0) { return KASHI_BDF_EFORMAT; }
-                    var bx = load64(&nint + 0);
-                    q2 = _kashi_bdf_ws(buf, load64(&nint + 8), end);
-                    if (_kashi_bdf_int(buf, q2, end, &nint) == 0) { return KASHI_BDF_EFORMAT; }
-                    var by = load64(&nint + 0);
-                    # Strict BBX policy (ADR 0008): all 4 fields match.
-                    if (bw != fbb_w) { return KASHI_BDF_EFORMAT; }
-                    if (bh != fbb_h) { return KASHI_BDF_EFORMAT; }
-                    if (bx != fbb_x) { return KASHI_BDF_EFORMAT; }
-                    if (by != fbb_y) { return KASHI_BDF_EFORMAT; }
-                    saw_bbx = 1;
-                    p = _kashi_bdf_next_line(buf, ls, end);
-                }
-            }
-            if (advanced == 0) {
-                if (_kashi_bdf_is_bitmap(buf, ls, end) == 1) {
-                    advanced = 1;
-                    if (saw_bbx == 0) { return KASHI_BDF_EFORMAT; }
-                    if (saw_bitmap == 1) { return KASHI_BDF_EFORMAT; }
-                    var rowp = _kashi_bdf_next_line(buf, ls, end);
-                    var r = 0;
-                    while (r < fbb_h) {
-                        # When skipping, still consume rows to advance the
-                        # cursor. dest_size >= need was checked up front so
-                        # the write is in-bounds even though we discard the
-                        # bytes for KIND=SKIP.
-                        var next = _kashi_bdf_decode_row(buf, rowp, end, stride, dest + r * stride);
-                        if (next < 0) { return KASHI_BDF_EFORMAT; }
-                        rowp = next;
-                        r = r + 1;
-                    }
-                    saw_bitmap = 1;
-                    p = rowp;
-                }
-            }
-            if (advanced == 0) {
-                # Unrecognized line within the glyph block (SWIDTH, DWIDTH,
-                # COMMENT, SWIDTH1, VVECTOR, etc.). Skip it. Using a flag
-                # (not `p == ls`) correctly handles leading-WS lines.
-                p = _kashi_bdf_next_line(buf, ls, end);
+        # A glyph that starts, or a font that ends, inside a glyph means lines
+        # were lost: carrying on would give this ENCODING the next glyph's
+        # bitmap (1.3.1, audit 2026-12-23, B2).
+        if (k == _KASHI_BDF_L_STARTCHAR) { return KASHI_BDF_EFORMAT; }
+        if (k == _KASHI_BDF_L_ENDFONT) { return KASHI_BDF_EFORMAT; }
+        if (k == _KASHI_BDF_L_ENCODING) {
+            if (saw_encoding == 1) { return KASHI_BDF_EFORMAT; }
+            saw_encoding = 1;
+            if (_kashi_bdf_ints(buf, ls + 8, end, &box, 1) == 0) { return KASHI_BDF_EFORMAT; }
+            cp = load64(&box);
+        }
+        if (k == _KASHI_BDF_L_BBX) {
+            # Strict BBX policy (ADR 0008): all 4 fields match.
+            if (saw_bbx == 1) { return KASHI_BDF_EFORMAT; }
+            saw_bbx = 1;
+            if (_kashi_bdf_ints(buf, ls + 3, end, &box, 4) == 0) { return KASHI_BDF_EFORMAT; }
+            if (load64(&box + 0) != fbb_w) { return KASHI_BDF_EFORMAT; }
+            if (load64(&box + 8) != fbb_h) { return KASHI_BDF_EFORMAT; }
+            if (load64(&box + 16) != fbb_x) { return KASHI_BDF_EFORMAT; }
+            if (load64(&box + 24) != fbb_y) { return KASHI_BDF_EFORMAT; }
+        }
+        if (k == _KASHI_BDF_L_BITMAP) {
+            if (saw_bbx == 0) { return KASHI_BDF_EFORMAT; }
+            saw_bitmap = 1;
+            # A skipped glyph's rows are decoded too, to advance the cursor:
+            # dest_size >= need was checked up front.
+            var r = 0;
+            while (r < fbb_h) {
+                p = _kashi_bdf_decode_row(buf, p, end, stride, dest + r * stride);
+                if (p < 0) { return KASHI_BDF_EFORMAT; }
+                r = r + 1;
             }
         }
     }
-
-    if (saw_endchar == 0) { return KASHI_BDF_EFORMAT; }
     if (saw_encoding == 0) { return KASHI_BDF_EFORMAT; }
-    if (saw_bbx == 0) { return KASHI_BDF_EFORMAT; }
     if (saw_bitmap == 0) { return KASHI_BDF_EFORMAT; }
 
-    if (skip == 1) {
-        store64(gout + BG_KIND, BG_KIND_SKIP);
-        store64(gout + BG_CP, cp);
-        store64(gout + BG_NEXT, blockend);
-        return KASHI_BDF_OK;
-    }
-    store64(gout + BG_KIND, BG_KIND_OK);
+    var kind = BG_KIND_OK;
+    if (cp < 0) { kind = BG_KIND_SKIP; }
+    if (cp > 0x10FFFF) { kind = BG_KIND_SKIP; }
+    store64(gout + BG_KIND, kind);
     store64(gout + BG_CP, cp);
-    store64(gout + BG_NEXT, blockend);
+    store64(gout + BG_NEXT, p);
     return KASHI_BDF_OK;
 }

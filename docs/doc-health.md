@@ -6,10 +6,11 @@ type: state
 
 # Documentation Health — kashi
 
-> **Last refresh**: 2026-10-30, after 1.3.0. The ledger was rolled up into
-> tiers (open since 1.1.0), and `CLAUDE.md`'s stale statements were fixed.
+> **Last refresh**: 2026-12-23 (1.3.1).
 > **Last full-tree re-read**: 2026-10-29 (1.2.1), with every file checked
-> against the tree. 1.3.0's own changes were graded as they were made.
+> against the tree. Since then each release graded what it touched. 1.3.1's
+> audit also checked every claim in `docs/api/`, the guides and the
+> consumer-facing notes against the code (findings C, P, B, F and L).
 > **Next full sweep**: at the 1.4 minor closeout.
 >
 > **Refresh cadence**: when a doc is touched, re-grade its tier below. Run a
@@ -26,7 +27,7 @@ type: state
 > matches the scope.
 
 This is a **ledger**, not a one-time audit. Rewrite it in place as docs
-change. With 49 files in scope (40 under `docs/`), it is kept as **tier
+change. With 50 files in scope (41 under `docs/`), it is kept as **tier
 roll-ups**, the agnosticos pattern past ~30 files. It has one row per
 tier, and per-file notes only where a file needs its own attention.
 
@@ -44,11 +45,11 @@ later.
 
 ---
 
-## At a glance — 2026-10-30 (1.3.0)
+## At a glance — 2026-12-23 (1.3.1)
 
 | Bucket | Files | Which |
 |---|---|---|
-| ✅ **Fresh** | 47 | Everything in scope but the two evergreen files |
+| ✅ **Fresh** | 48 | Everything in scope but the two evergreen files |
 | 🟡 **Stale** | 0 | — |
 | 🔵 **Evergreen** | 2 | `CODE_OF_CONDUCT.md`, `LICENSE` |
 | 📦 **Archive** | 0 | — |
@@ -58,15 +59,15 @@ later.
 
 | Tier | Files | Status | Last touched | What keeps it fresh |
 |---|---|---|---|---|
-| **Root files** | 9: `README.md`, `CHANGELOG.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `LICENSE`, `VERSION`, `cyrius.cyml` | ✅ (2 🔵) | 2026-10-30 | Version, `tag =` lines, the pin, test and CI steps, the security trail. See *Refresh triggers*. |
-| **`docs/api/`** | 7: `README`, `core`, `loading`, `accessors`, `attach`, `parsers`, `codes` | ✅ | 2026-10-30 (1.3.0) | Any change to a public function, constant, result or cost. Last count: 44 public functions + 2 internal packers in `src/`, 21 enum groups, every signature matching `src/` (re-checked 2026-10-29). |
-| **`docs/adr/`** | 14: `README`, `template`, 0001 – 0012 | ✅ | 2026-10-30 (0012 added) | A new decision gets a new ADR and an index line; a decision changed later gets a status-line pointer, not a rewrite. |
-| **`docs/architecture/`** | 2: `README`, `001` (module-scope buffer sizing) | ✅ | 2026-10-29 | A change to glyph storage, globals layout, or what array sizes the oldest consumer pin accepts. |
-| **`docs/development/`** | 4: `roadmap`, `state`, 2 issues (both resolved) | ✅ | 2026-10-30 | `state.md` every release. `roadmap.md` when a milestone ships or a trigger arrives (it stays forward-facing). An issue gets a Resolution section when fixed. |
-| **`docs/guides/` + `docs/examples/`** | 4 guides + `glyph_sheet.cyr` / `.sha256` | ✅ | 2026-10-30 | A guide when its loader's behaviour or the consumer snippets change. The glyph-sheet pin only with a deliberate glyph change (CHANGELOG says why). |
-| **`docs/audit/`** | 4 audit records (2026-05-27, 2026-05-28, 0.8.0, 2026-10-30) | ✅ | 2026-10-30 | A new record per P(-1) pass. Older records get forward notes, never edits to their findings. |
-| **Benchmarks** | `benchmarks.md`, `benchmarks/history.csv` | ✅ | 2026-10-30 | Every release: CSV rows from an interleaved A/B, then *Current* and the trend table. |
-| **This ledger** | `doc-health.md` | ✅ | 2026-10-30 | Itself. |
+| **Root files** | 9: `README.md`, `CHANGELOG.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `LICENSE`, `VERSION`, `cyrius.cyml` | ✅ (2 🔵) | 2026-12-23 (1.3.1) | Version, `tag =` lines, the pin, test and CI steps, the security trail. See *Refresh triggers*. |
+| **`docs/api/`** | 7: `README`, `core`, `loading`, `accessors`, `attach`, `parsers`, `codes` | ✅ | 2026-12-23 (1.3.1) | Any change to a public function, constant, result or cost. Last count: 44 public functions + 2 internal packers in `src/`, 21 enum groups, every signature matching `src/` (re-checked 2026-10-29). |
+| **`docs/adr/`** | 14: `README`, `template`, 0001 – 0012 | ✅ | 2026-12-23 (0012 amended; notes on 0009, 0010) | A new decision gets a new ADR and an index line; a decision changed later gets a status-line pointer, not a rewrite. |
+| **`docs/architecture/`** | 2: `README`, `001` (module-scope buffer sizing) | ✅ | 2026-12-23 | A change to glyph storage, globals layout, or what array sizes the oldest consumer pin accepts. |
+| **`docs/development/`** | 4: `roadmap`, `state`, 2 issues (both resolved, in `issues/archived/`) | ✅ | 2026-12-23 | `state.md` every release. `roadmap.md` when a milestone ships or a trigger arrives (it stays forward-facing). An issue gets a Resolution section when fixed and moves to `issues/archived/`. |
+| **`docs/guides/` + `docs/examples/`** | 4 guides + `glyph_sheet.cyr` / `.sha256` | ✅ | 2026-12-23 | A guide when its loader's behaviour or the consumer snippets change. The glyph-sheet pin only with a deliberate glyph change (CHANGELOG says why). |
+| **`docs/audit/`** | 5 audit records (2026-05-27, 2026-05-28, 0.8.0, 2026-10-30, 2026-12-23) | ✅ | 2026-12-23 | A new record per P(-1) pass. Older records get forward notes, never edits to their findings. |
+| **Benchmarks** | `benchmarks.md`, `benchmarks/history.csv` | ✅ | 2026-12-23 | Every release: CSV rows from an interleaved A/B, then *Current* and the trend table. |
+| **This ledger** | `doc-health.md` | ✅ | 2026-12-23 | Itself. |
 
 ### Per-file notes
 
@@ -99,7 +100,7 @@ goes stale.
 | When this changes… | …update these |
 |---|---|
 | **A release** | `VERSION`; `CHANGELOG.md`; `docs/development/state.md`; the `tag =` lines in `README.md` and `guides/getting-started.md`; `README.md`'s status line; this ledger |
-| **The cyrius pin** | `cyrius.cyml`, `cyrius.lock`; `CONTRIBUTING.md` and `guides/getting-started.md` (the pin they name); `state.md`; benchmarks (A/B against the old pin); the roadmap's pin procedure if a step changed |
+| **The cyrius pin or a `stdlib` list** | `cyrius.cyml`, `cyrius.lock`; `CONTRIBUTING.md` and `guides/getting-started.md` (the pin they name); `state.md`; benchmarks (A/B against the old pin); the roadmap's pin procedure if a step changed |
 | **A public function, constant, result or cost** | `docs/api/` (and its function count); the affected guide; `README.md` if the surface summary moves |
 | **A loader's behaviour on some input** | `api/loading.md` (*Reading font files* / *Codepoint maps*), the format's guide, `SECURITY.md` if it is a trust-boundary rule |
 | **A new built-in font or cell** | `api/core.md`, `api/codes.md`, `architecture/001` (sizes), `SECURITY.md` (buffer sizes), the glyph-sheet pin, the add-a-font checklist in `getting-started.md` |
@@ -110,10 +111,8 @@ goes stale.
 ## Open items
 
 - None for the docs themselves. Roadmap work that will touch them
-  (`development/roadmap.md`): the aarch64 CI leg (`CONTRIBUTING.md`, the
-  CI notes in `state.md`) and the 1.4.x / 1.5.x milestones when their
-  triggers arrive.
+  (`development/roadmap.md`): the 1.4.x / 1.5.x milestones and the *1.x.x*
+  list, when their triggers arrive.
 
 Closed items are recorded where they were closed: the 1.0.10, 1.2.1, 1.2.2
-and 1.3.0 CHANGELOG entries, and the roll-up and `CLAUDE.md` refresh in
-`[Unreleased]`.
+1.3.0 and 1.3.1 CHANGELOG entries.

@@ -78,12 +78,20 @@ skipped.
   most **4 MiB** (`KASHI_BDF_FILE_CAP`). BDF is verbose text; this covers
   all console BDFs plus most display BDFs.
 - **Strictness since 1.3.0** (audit 2026-10-30, B1 – B5): a font must end
-  with `ENDFONT`, which catches a truncated file. A glyph's `BITMAP` rows
-  must be followed directly by `ENDCHAR`. A number must end at a field
+  with `ENDFONT`, which catches a truncated file. After a glyph's `BITMAP`
+  rows only `ENDCHAR` may follow (or a blank or `COMMENT` line first;
+  1.3.0 itself refused the comment). A number must end at a field
   boundary, so `ENCODING 0x41` is malformed, not U+0000. `STARTFONT`,
   `FONTBOUNDINGBOX` and `CHARS` may each appear once. Each of these used to
-  load. The glyph store is sized from what the input can hold, not from
-  `CHARS` alone.
+  load.
+- **Strictness since 1.3.1** (audit 2026-12-23, B2): a `STARTCHAR` or
+  `ENDFONT` line inside a glyph, or an `ENDFONT` before the first glyph, is
+  malformed. Such a file has lost lines, and used to load one codepoint
+  with another glyph's bitmap.
+- **Memory**: the glyph store and map are sized from what the input can
+  hold, not from `CHARS` alone. Since 1.3.1 that counts the hex rows a glyph
+  must spell out, so the two together stay under half the input's size plus
+  one glyph.
 - **Width / height**: 1..32 each.
 - **Detailed walkthrough**: [`docs/guides/loading-bdf-fonts.md`](../guides/loading-bdf-fonts.md).
 
@@ -111,6 +119,12 @@ regardless of source endianness or bit order ([ADR 0009](../adr/0009-pcf-import.
 - **Required tables**: `PCF_METRICS`, `PCF_BITMAPS`,
   `PCF_BDF_ENCODINGS`. Other table types are walked past without
   parsing.
+- **Raw PCF only**: distributions usually install `.pcf.gz`; decompress it
+  first (`gunzip`).
+- **Memory**: a font that cannot load is refused before anything is
+  allocated for it, and the map is sized to the cells that map a glyph
+  (1.3.1). Until then a font from U+0020 to U+FFFD kept a 1 MiB map, and a
+  refused one could keep 8 MiB.
 - **Detailed walkthrough**: [`docs/guides/loading-pcf-fonts.md`](../guides/loading-pcf-fonts.md).
 
 ```cyrius
@@ -183,9 +197,15 @@ the path the same way (1.3.0, [ADR 0012](../adr/0012-loader-hardening-maps-and-f
   without acquiring a controlling terminal, then checked through `fstat` on
   the open descriptor, so a path swapped between check and open cannot slip
   through. A read interrupted by a signal is retried.
-- **Other targets.** On agnos, Windows and macOS the file is read through
-  the stdlib with the same cap rule, but a special file can still block
-  there.
+  A file that another process holds a write lease on (a file server) can
+  be refused with `0 - KASHI_EINVAL` while the lease is being given up; try
+  again.
+- **Other targets.** agnos, Windows and macOS follow the same cap rule.
+  Since 1.3.1 the open file is asked for its size first, so a missing, empty
+  or over-cap path costs no memory there either (each call used to keep the
+  full cap, 4 MiB for a BDF or PCF). A file that reports no size, such as a
+  pipe or one under agnos's `/fonts`, is still read into a buffer of the
+  full cap. A special file can still block there.
 - **Validation order.** The two attach calls validate the font id and kind
   before they open the path.
 
@@ -194,9 +214,12 @@ the path the same way (1.3.0, [ADR 0012](../adr/0012-loader-hardening-maps-and-f
 Every codepoint map (PSF inline table, BDF, PCF, either attach format) is
 built the same way since 1.3.0 ([ADR 0012](../adr/0012-loader-hardening-maps-and-file-reading.md)):
 
-- **Cost.** O(n log n) in the number of entries on any input. A table
-  already in codepoint order is checked and not re-sorted. Until 1.3.0 a
-  table in reverse order cost O(n²): ~200 s for a 256 KiB PSF.
+- **Cost.** O(n log n) in the size of the table on any input. A table
+  already in order is checked and not re-sorted. Two earlier exceptions:
+  - until 1.3.0 a table in reverse order cost O(n²): ~200 s for a 256 KiB
+    PSF;
+  - in 1.3.0 a table with a few very long sequences did too: ~1.4 s for a
+    256 KiB PSF (audit 2026-12-23, P1).
 - **Duplicates.** When a table lists one codepoint for several glyphs, the
   **highest glyph index** wins: the Linux console's rule, where a later
   entry overwrites an earlier one. Until 1.3.0 the winner depended on the
@@ -209,6 +232,22 @@ built the same way since 1.3.0 ([ADR 0012](../adr/0012-loader-hardening-maps-and
 - **Allocation failure.** The record is registered complete, maps included.
   An allocation failure while building them fails the load with
   `0 - KASHI_EFORMAT` rather than registering a font without its map.
+
+## Memory and the allocator
+
+Glyph stores, maps and the registry itself live on the stdlib's bump heap
+for the life of the process. Two allocator calls end that life early, and
+kashi cannot see either (audit 2026-12-23, L2):
+
+- **`alloc_reset()` ends every runtime font.** The registry still points at
+  memory the heap hands out again, so every id from before the reset, and
+  the next load, reads garbage or faults. There is no call that clears the
+  registry: don't use `alloc_reset()` in a program that loads fonts. The
+  built-in fonts are not affected.
+- **`alloc_push(arena)` (cyrius 6.7.19+) puts a font in the arena.** A font
+  loaded, registered or attached to inside the scope dies with the arena.
+  So can every earlier font, if the registry has to grow there. Load fonts
+  outside any scope, or inside `alloc_push(default_alloc())`.
 
 ## Stability
 

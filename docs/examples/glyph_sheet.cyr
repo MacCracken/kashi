@@ -47,7 +47,7 @@ fn put_hex_byte(b) {
     var buf[2];
     store8(&buf, hex_digit((b >> 4) & 15));
     store8(&buf + 1, hex_digit(b & 15));
-    syscall(1, 1, &buf, 2);
+    print(&buf, 2);
     return 0;
 }
 
@@ -56,7 +56,7 @@ fn put_hex_cell(ch) {
     if (ch > 0xFF) {
         var buf[1];
         store8(&buf, hex_digit((ch >> 8) & 15));
-        syscall(1, 1, &buf, 1);
+        print(&buf, 1);
     }
     put_hex_byte(ch & 0xFF);
     return 0;
@@ -69,11 +69,11 @@ fn put_hex_cell(ch) {
 fn dump_glyph(font_id, ch) {
     var h = kashi_font_height(font_id);
     var stride = kashi_font_stride(font_id);
-    syscall(1, 1, "f", 1);
+    print("f", 1);
     put_hex_byte(font_id);
-    syscall(1, 1, " ", 1);
+    print(" ", 1);
     put_hex_cell(ch);
-    syscall(1, 1, ": ", 2);
+    print(": ", 2);
     var row = 0;
     while (row < h) {
         var b = 0;
@@ -82,11 +82,11 @@ fn dump_glyph(font_id, ch) {
             b = b + 1;
         }
         if (kashi_glyph_row(font_id, ch, row) != kashi_glyph_row_byte(font_id, ch, row, 0)) {
-            syscall(1, 1, "!MISMATCH", 9);
+            print("!MISMATCH", 9);
         }
         row = row + 1;
     }
-    syscall(1, 1, "\n", 1);
+    print("\n", 1);
     return 0;
 }
 

@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_call:
 
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,22 +21,30 @@ jobs:
     name: Build smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Cyrius toolchain
         # CLAUDE.md hard rule: the toolchain version is NOT hardcoded here —
         # it is derived from cyrius.cyml's [package].cyrius pin (the single
-        # source of truth) and fed to the official install.sh.
+        # source of truth) and fed to the install.sh that release shipped,
+        # not to whatever cyrius's main branch carries today. pipefail: a
+        # failed download fails here, not later as "cyrius: not found".
         run: |
-          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+          set -o pipefail
+          CYRIUS_VERSION="$(sed -n 's/^cyrius = "\(.*\)"$/\1/p' cyrius.cyml)"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/MacCracken/cyrius/releases/download/$CYRIUS_VERSION/install.sh" |
             CYRIUS_VERSION="$CYRIUS_VERSION" sh
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
+          "$HOME/.cyrius/bin/cyrius" --version
       - name: Resolve deps
         # cyrius.lock (tracked since 1.1.1) pins the sha256 of every vendored
-        # stdlib file: `cyrius deps` refuses to vendor, and exits non-zero on,
-        # any file the installed toolchain's snapshot carries differently.
-        run: cyrius deps
+        # stdlib file. --locked first: it compares the lock with what the pin
+        # resolves and writes nothing. A plain `cyrius deps` REWRITES a lock
+        # whose pin line is old or that lacks a file, and exits 0.
+        run: |
+          cyrius deps --locked
+          cyrius deps
       - name: Build library
         run: |
           mkdir -p build
@@ -42,6 +54,23 @@ jobs:
           CYRIUS_DCE=1 cyrius build src/main.cyr build/kashi-demo
           echo "demo: $(wc -c < build/kashi-demo) bytes"
           ./build/kashi-demo
+      - name: Build for the other targets
+        # Compile-only: nothing here runs macOS, AGNOS or Windows code. It
+        # keeps the target-specific arms of the file reader compiling. A call
+        # there to a function that does not exist is only a warning (exit 0)
+        # while nothing in these programs reaches it, so the log is checked.
+        # (aarch64 Linux is RUN by the aarch64 job below.)
+        run: |
+          set -o pipefail
+          for t in --aarch64 --agnos --win; do
+            for f in src/lib.cyr src/main.cyr docs/examples/glyph_sheet.cyr; do
+              echo "== $t $f"
+              rm -f build/cross
+              cyrius build --strict "$t" "$f" build/cross 2>&1 | tee build/cross.log
+              [ -s build/cross ] || { echo "FAIL: $f produced nothing for $t"; exit 1; }
+              if grep -q "undefined function" build/cross.log; then echo "FAIL: $f calls an undefined function for $t"; exit 1; fi
+            done
+          done
       - name: Verify ELF
         run: xxd -l 4 build/kashi-demo | grep -q "7f45 4c46"
       - name: Glyph sheet pin
@@ -70,25 +99,27 @@ jobs:
     name: Test suite
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Cyrius toolchain
         run: |
-          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+          set -o pipefail
+          CYRIUS_VERSION="$(sed -n 's/^cyrius = "\(.*\)"$/\1/p' cyrius.cyml)"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/MacCracken/cyrius/releases/download/$CYRIUS_VERSION/install.sh" |
             CYRIUS_VERSION="$CYRIUS_VERSION" sh
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
+          "$HOME/.cyrius/bin/cyrius" --version
       - name: Resolve deps
-        run: cyrius deps
+        run: |
+          cyrius deps --locked
+          cyrius deps
       - name: Test (unit + integration)
-        # From cyrius 6.6.17 a bare `cyrius test` runs the [build].test
-        # entry, src/test.cyr (the unit suite: the built-in tables'
-        # byte-fidelity pins, accessor bounds, storage sizing, the audit
-        # regressions), then every tests/*.tcyr — two files, each graded on
-        # its "N passed, 0 failed" summary (6.6.11). Until 1.1.1 (pin 6.6.6)
-        # the bare run reached only tests/kashi.tcyr, so a separate
-        # `cyrius test src/test.cyr` step ran the unit suite; it would only
-        # repeat it now.
+        # A bare `cyrius test` runs cyrius.cyml's [test].files (src/test.cyr,
+        # the unit suite: the built-in tables' byte-fidelity pins, accessor
+        # bounds, storage sizing, the audit regressions), then every
+        # tests/*.tcyr, each graded on its exit code and its
+        # "N passed, 0 failed" summary.
         run: cyrius test
       - name: Test under the allocator poison mode
         # CYRIUS_POISON=1 builds every test with redzones around each
@@ -98,90 +129,133 @@ jobs:
         # passed and only this mode caught.
         run: CYRIUS_POISON=1 cyrius test
 
+  # ── aarch64 ──
+  aarch64:
+    name: Tests on aarch64 (qemu-user)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Cyrius toolchain
+        run: |
+          set -o pipefail
+          CYRIUS_VERSION="$(sed -n 's/^cyrius = "\(.*\)"$/\1/p' cyrius.cyml)"
+          echo "Installing Cyrius $CYRIUS_VERSION"
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/MacCracken/cyrius/releases/download/$CYRIUS_VERSION/install.sh" |
+            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
+          "$HOME/.cyrius/bin/cyrius" --version
+      - name: Resolve deps
+        run: |
+          cyrius deps --locked
+          cyrius deps
+      - name: Install qemu-user
+        # `cyrius test --aarch64` runs /usr/bin/qemu-aarch64, which Ubuntu's
+        # qemu-user package installs. Bounded: the default mirror can stall.
+        timeout-minutes: 8
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y --no-install-recommends qemu-user
+          qemu-aarch64 --version
+      - name: Test
+        run: cyrius test --aarch64
+      - name: Glyph sheet pin
+        # The same bytes on both architectures the agnos kernel builds for.
+        run: |
+          mkdir -p build
+          cyrius build --aarch64 --no-deps src/font_data.cyr build/core-aarch64
+          cyrius build --aarch64 docs/examples/glyph_sheet.cyr build/glyph_sheet-aarch64
+          qemu-aarch64 build/glyph_sheet-aarch64 > build/glyph_sheet-aarch64.txt
+          expected="$(tr -d '[:space:]' < docs/examples/glyph_sheet.sha256)"
+          actual="$(sha256sum build/glyph_sheet-aarch64.txt | cut -d' ' -f1)"
+          [ "$expected" = "$actual" ] || { echo "FAIL: aarch64 glyph sheet $actual, pin $expected"; exit 1; }
+
   # ── Lint / format / freestanding boundary ──
   lint:
     name: Lint & vet
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Cyrius toolchain
         run: |
-          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+          set -o pipefail
+          CYRIUS_VERSION="$(sed -n 's/^cyrius = "\(.*\)"$/\1/p' cyrius.cyml)"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/MacCracken/cyrius/releases/download/$CYRIUS_VERSION/install.sh" |
             CYRIUS_VERSION="$CYRIUS_VERSION" sh
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
+          "$HOME/.cyrius/bin/cyrius" --version
       - name: Resolve deps
-        run: cyrius deps
+        run: |
+          cyrius deps --locked
+          cyrius deps
       - name: Format check
-        run: |
-          for f in src/*.cyr tests/*.tcyr tests/*.bcyr tests/*.fcyr docs/examples/*.cyr; do
-            cyrius fmt "$f" --check
-          done
+        run: cyrius fmt --check src/*.cyr tests/*.tcyr tests/*.bcyr tests/*.fcyr docs/examples/*.cyr
       - name: Lint
-        # `cyrius lint` exits 0 on warnings by default, so until 1.1.1 this
-        # step printed them and passed (checked on 6.6.20: a 140-column line
-        # -> "1 warnings", rc 0). --exit-with-count fails on any warning,
-        # --strict-deferrals on an untracked TODO/FIXME — the two counts the
-        # gate is meant to hold at zero. tests/ joined the walk in 1.1.1
-        # (already clean; CONTRIBUTING.md said CI covered it).
-        run: |
-          for f in src/*.cyr tests/*.tcyr tests/*.bcyr tests/*.fcyr docs/examples/*.cyr; do
-            cyrius lint --exit-with-count --strict-deferrals "$f"
-          done
-      - name: Vet — freestanding core must have ZERO deps
+        # `cyrius lint` exits 0 on warnings by default: --exit-with-count
+        # fails on any warning, --strict-deferrals on an untracked
+        # TODO/FIXME.
+        run: cyrius lint --exit-with-count --strict-deferrals src/*.cyr tests/*.tcyr tests/*.bcyr tests/*.fcyr docs/examples/*.cyr
+      - name: Freestanding files take nothing from outside themselves
         # Load-bearing invariant (ADR 0001): src/font_data.cyr is what the
-        # agnos kernel includes; it must never gain a dependency. This step
-        # fails the build if the boundary leaks.
-        #
-        # `cyrius vet` dispatches to the auditor and prints the documented
-        # "no dependencies" contract (cyrius 6.2.2 fixed the 6.0.3
-        # packaging bug where it dispatched to a `cybs` that emitted an ELF
-        # instead of auditing).
+        # agnos kernel includes, and the parsers are heapless and
+        # dependency-free too. `cyrius vet` lists include directives, so it
+        # cannot see a CALL to a stdlib function: the library build has the
+        # stdlib in scope and compiles it. Compiled alone with --no-deps the
+        # same call is an "undefined function" warning (exit 0), which is
+        # what this step rejects.
         run: |
-          out="$(cyrius vet src/font_data.cyr 2>&1)"
-          echo "$out"
-          echo "$out" | grep -q "no dependencies" || { echo "FAIL: src/font_data.cyr gained a dependency"; exit 1; }
+          set -o pipefail
+          mkdir -p build
+          for f in src/font_data.cyr src/font_psf.cyr src/font_bdf.cyr src/font_pcf.cyr; do
+            cyrius vet "$f" 2>&1 | tee build/vet.log
+            grep -q "no dependencies" build/vet.log || { echo "FAIL: $f gained an include"; exit 1; }
+            rm -f build/core
+            cyrius build --no-deps "$f" build/core 2>&1 | tee build/core.log
+            [ -s build/core ] || { echo "FAIL: $f does not compile alone"; exit 1; }
+            if grep -q "undefined function" build/core.log; then echo "FAIL: $f calls a function it does not define"; exit 1; fi
+            if sed 's/#.*//' "$f" | grep -nE '(^|[^A-Za-z0-9_])syscall[[:space:]]*\('; then echo "FAIL: $f makes a syscall"; exit 1; fi
+          done
       - name: Verify dist bundle is in sync with src/
         # dist/kashi.cyr + dist/kashi.deps are the PUBLISHED library face —
         # what a consumer resolves with `modules = ["dist/kashi.cyr"]` at a
         # tag (ADR 0001 amendment). They are tracked (1.0.10) and must match
         # what `cyrius distlib` produces from the [lib] module list, or a
-        # consumer at the tag gets a bundle that lags src/. The tracked check
-        # comes first: `git diff --quiet` on an UNTRACKED path exits 0, so a
-        # bundle that lost its .gitignore re-include would pass silently.
+        # consumer at the tag gets a bundle that lags src/. `distlib --check`
+        # writes nothing; it compares the files on disk, so a bundle that is
+        # not in git needs the separate check.
         run: |
-          cyrius distlib
-          fail=0
-          for f in dist/kashi.cyr dist/kashi.deps; do
-            if ! git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
-              echo "ERROR: $f is not tracked — it must be committed (see .gitignore re-includes)."
-              fail=1
-              continue
-            fi
-            if ! git diff --quiet "$f"; then
-              echo "ERROR: $f is stale. Run 'cyrius distlib' and commit the result."
-              git --no-pager diff "$f" | head -40
-              fail=1
-            fi
-          done
-          test $fail -eq 0
+          git ls-files --error-unmatch dist/kashi.cyr dist/kashi.deps
+          cyrius distlib --check
+      - name: "[deps] stdlib is what the bundle needs"
+        # A module only the tests use belongs in [test] stdlib, one the
+        # library uses in [deps]: dist/kashi.deps is derived from the code.
+        run: |
+          declared="$(sed -n '/^\[deps\]/,/^\[[a-z]*\]$/s/^stdlib = \[\(.*\)\]/\1/p' cyrius.cyml | tr -d '" ' | tr ',' '\n' | sort)"
+          derived="$(grep -v '^#' dist/kashi.deps | sort)"
+          [ -n "$declared" ] && [ "$declared" = "$derived" ] || { echo "FAIL: cyrius.cyml [deps] stdlib:" $declared "/ dist/kashi.deps:" $derived; exit 1; }
 
   # ── Benchmarks ──
   benchmarks:
     name: Benchmarks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Cyrius toolchain
         run: |
-          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+          set -o pipefail
+          CYRIUS_VERSION="$(sed -n 's/^cyrius = "\(.*\)"$/\1/p' cyrius.cyml)"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/MacCracken/cyrius/releases/download/$CYRIUS_VERSION/install.sh" |
             CYRIUS_VERSION="$CYRIUS_VERSION" sh
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
+          "$HOME/.cyrius/bin/cyrius" --version
       - name: Resolve deps
-        run: cyrius deps
+        run: |
+          cyrius deps --locked
+          cyrius deps
       - name: Run .bcyr suite
         run: CYRIUS_DCE=1 cyrius bench tests/kashi.bcyr
 
@@ -190,52 +264,35 @@ jobs:
     name: Fuzz (quick)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Cyrius toolchain
         run: |
-          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+          set -o pipefail
+          CYRIUS_VERSION="$(sed -n 's/^cyrius = "\(.*\)"$/\1/p' cyrius.cyml)"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/MacCracken/cyrius/releases/download/$CYRIUS_VERSION/install.sh" |
             CYRIUS_VERSION="$CYRIUS_VERSION" sh
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
+          "$HOME/.cyrius/bin/cyrius" --version
       - name: Resolve deps
-        run: cyrius deps
-      - name: Run fuzz harnesses (30s budget each)
-        # Each harness finishes in seconds, so reaching the 30 s budget means a
-        # hang: any non-zero exit fails the step, a timeout (124) included.
-        # Until 1.3.0 a comment here called 124 a pass; the step failed on it
-        # anyway, only because GitHub runs steps under `bash -e`. Binaries are
-        # build/fz_<name>: build/<name> is build/kashi for tests/kashi.fcyr,
-        # the library's own output.
         run: |
-          mkdir -p build
-          pass=0; fail=0
-          for f in tests/*.fcyr; do
-            name=$(basename "$f" .fcyr)
-            printf "  %-25s " "$name"
-            if CYRIUS_DCE=1 cyrius build "$f" "build/fz_$name" >/dev/null 2>&1; then
-              rc=0
-              timeout 30 "build/fz_$name" >/dev/null 2>&1 || rc=$?
-              if [ "$rc" -eq 0 ]; then
-                echo "OK"; pass=$((pass+1))
-              else
-                echo "FAIL (exit $rc)"; fail=$((fail+1))
-              fi
-            else
-              echo "COMPILE FAIL"; fail=$((fail+1))
-            fi
-          done
-          echo "$pass passed, $fail failed"
-          test $fail -eq 0
+          cyrius deps --locked
+          cyrius deps
+      - name: Fuzz (30 s budget)
+        # The harness finishes in seconds, so reaching the budget means a
+        # hang, and fails. `cyrius fuzz` rather than a `cyrius build` loop:
+        # the harness needs the [test] stdlib, which no build sees.
+        run: CYRIUS_DCE=1 cyrius fuzz --timeout 30
       - name: Fuzz under the allocator poison mode
-        run: cyrius fuzz --poison tests/kashi.fcyr
+        run: cyrius fuzz --poison --timeout 60
 
   # ── Security ──
   security:
     name: Security scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Scan for dangerous patterns
         # Informational scan (warn-only): kashi is bitmap font data with a
         # freestanding core, so these should never fire. Present for parity
@@ -256,7 +313,7 @@ jobs:
     name: Documentation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check required docs
         run: |
           MISSING=0
@@ -277,5 +334,5 @@ jobs:
               CYML_VERSION="$CYML_RAW"
           fi
           [ "$FILE_VERSION" = "$CYML_VERSION" ] || { echo "VERSION ($FILE_VERSION) != cyrius.cyml ($CYML_RAW)"; exit 1; }
-          grep -q "$FILE_VERSION" CHANGELOG.md || { echo "version not in changelog"; exit 1; }
+          grep -qF "## [$FILE_VERSION]" CHANGELOG.md || { echo "FAIL: no '## [$FILE_VERSION]' entry in CHANGELOG.md"; exit 1; }
           echo "Version consistent: $FILE_VERSION (cyml: $CYML_RAW)"

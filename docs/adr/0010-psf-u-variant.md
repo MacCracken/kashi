@@ -9,6 +9,15 @@
 core's ASCII codepoint scheme" is superseded by [ADR 0011](0011-unicode-to-cp437-and-extension-glyphs.md)
 — built-ins now map codepoints through `kashi_cp437_from_unicode`. Attach is still
 runtime-only.
+**Note (1.3.1)**: checked against kbd 2.10.0 (audit 2026-12-23, P2 / P7), two
+statements about the kbd tools below are wrong. `psfaddtable` has no
+"indented-continuation" form. And the text format does have one syntax for
+sequences, which `psfgettable` writes and `psfaddtable` reads: comma-joined
+codepoints (`U+0041, U+0300`). Both also take glyph ranges (`0x21-0x7e idem`),
+which 35 of the 63 `.uni` files kbd ships use. The scope cut stands: the text
+attach refuses such a line with `KASHI_EFORMAT`. The full grammar is on the
+roadmap. The `_kashi_build_umap` / `_kashi_build_useqs` helpers named below are
+one `_kashi_build_maps` since 1.3.1.
 
 ## Context
 

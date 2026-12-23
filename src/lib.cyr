@@ -89,6 +89,17 @@ fn _kashi_rt_get(font_id) {
     return vec_get(_kashi_rt_registry, idx);
 }
 
+# Point a record at the maps in a 40-byte {umap, ucount, seqs, seqcount,
+# seqdata} block. Internal.
+fn _kashi_rt_set_maps(rec, maps) {
+    store64(rec + _KASHI_RT_UMAP, load64(maps + 0));
+    store64(rec + _KASHI_RT_UCOUNT, load64(maps + 8));
+    store64(rec + _KASHI_RT_SEQS, load64(maps + 16));
+    store64(rec + _KASHI_RT_SEQCOUNT, load64(maps + 24));
+    store64(rec + _KASHI_RT_SEQDATA, load64(maps + 32));
+    return 0;
+}
+
 # Register an ALREADY-OWNED glyph store (count * charsize bytes the registry
 # now owns — no copy) together with its maps. `maps` is 0 (no Unicode table)
 # or a 40-byte {umap, ucount, seqs, seqcount, seqdata} block. The record is
@@ -115,13 +126,7 @@ fn _kashi_rt_register(width, height, count, charsize, data, maps) {
     store64(rec + _KASHI_RT_SEQS, 0);
     store64(rec + _KASHI_RT_SEQCOUNT, 0);
     store64(rec + _KASHI_RT_SEQDATA, 0);
-    if (maps != 0) {
-        store64(rec + _KASHI_RT_UMAP, load64(maps + 0));
-        store64(rec + _KASHI_RT_UCOUNT, load64(maps + 8));
-        store64(rec + _KASHI_RT_SEQS, load64(maps + 16));
-        store64(rec + _KASHI_RT_SEQCOUNT, load64(maps + 24));
-        store64(rec + _KASHI_RT_SEQDATA, load64(maps + 32));
-    }
+    if (maps != 0) { _kashi_rt_set_maps(rec, maps); }
     # vec_push_a, not vec_push: when the registry must grow and the doubled
     # array cannot be allocated, vec_push aborts the whole process; this
     # fails the registration instead (1.3.0, audit 2026-10-30 L6).
@@ -139,14 +144,100 @@ var _kashi_empty_map[2];
 
 # --- Map construction (1.3.0; ADR 0012) ---
 #
-# A codepoint map is an array of {u64 codepoint, u64 glyph} pairs (16 bytes,
-# "kind 0"), sorted by codepoint for the binary search in
+# A codepoint map is an array of {u64 codepoint, u64 glyph} pairs (16
+# bytes), sorted by codepoint for the binary search in
 # _kashi_rt_cp_to_glyph. A sequence list is an array of {u64 cps_ptr, u64
-# length, u64 glyph} records (24 bytes, "kind 1"), sorted by codepoints for
-# the binary search in kashi_font_seq_glyph. Both sort with one heapsort.
+# length, u64 glyph} records (24 bytes), sorted by codepoints for the binary
+# search in kashi_font_seq_glyph. Both are merge-sorted with the scratch
+# inside the array's own allocation, so no input makes a sort quadratic.
+# (Through 1.2.2 the pairs' insertion sort was: a 256 KiB PSF took 204 s to
+# load. In 1.3.0 the sequences' heapsort was: a 256 KiB PSF took 1.4 s.)
+#
+# Equal codepoints (or equal sequences) resolve to the HIGHEST glyph index:
+# the last definition in the table wins, on every load (ADR 0012).
+
+# Sort `n` {codepoint, glyph} pairs in place and drop repeated codepoints;
+# returns the count kept. A pair packs into one u64 key, codepoint << 20 |
+# glyph (both fit: a codepoint is at most 0x10FFFF and a glyph index below
+# 65536 in every caller), so the keys take half of the array and the other
+# half is the scratch the merge needs. Internal.
+fn _kashi_pairs_finish(arr, n) {
+    var upper = arr + n * 8;
+    # Pack backwards into the upper half: key i lands on the pair at
+    # (n + i) / 2, which has been read by then.
+    var sorted = 1;
+    var next = 0x7FFFFFFFFFFFFFFF;
+    var i = n;
+    while (i > 0) {
+        i = i - 1;
+        var key = (load64(arr + i * 16) << 20) | load64(arr + i * 16 + 8);
+        if (key > next) { sorted = 0; }
+        next = key;
+        store64(upper + i * 8, key);
+    }
+    var src = upper;
+    if (sorted == 0) {
+        var dst = arr;
+        var w = 1;
+        while (w < n) {
+            var lo = 0;
+            while (lo < n) {
+                var mid = lo + w;
+                if (mid > n) { mid = n; }
+                var end = mid + w;
+                if (end > n) { end = n; }
+                var a = src + lo * 8;
+                var ae = src + mid * 8;
+                var b = ae;
+                var be = src + end * 8;
+                var k = dst + lo * 8;
+                while (a < ae && b < be) {
+                    var ka = load64(a);
+                    var kb = load64(b);
+                    if (ka > kb) {
+                        store64(k, kb);
+                        b = b + 8;
+                    }
+                    else {
+                        store64(k, ka);
+                        a = a + 8;
+                    }
+                    k = k + 8;
+                }
+                while (a < ae) { store64(k, load64(a)); a = a + 8; k = k + 8; }
+                while (b < be) { store64(k, load64(b)); b = b + 8; k = k + 8; }
+                lo = end;
+            }
+            var t = src;
+            src = dst;
+            dst = t;
+            w = w * 2;
+        }
+    }
+    if (src == arr) { memcpy(upper, arr, n * 8); }
+    # Unpack forwards: pair `out` is written only once every key it covers
+    # has been read. Of equal codepoints the last key, the highest glyph,
+    # stays.
+    var out = 0;
+    i = 0;
+    while (i < n) {
+        var kv = load64(upper + i * 8);
+        var keep = 1;
+        if (i + 1 < n) {
+            if ((load64(upper + i * 8 + 8) >> 20) == (kv >> 20)) { keep = 0; }
+        }
+        if (keep == 1) {
+            store64(arr + out * 16, kv >> 20);
+            store64(arr + out * 16 + 8, kv & 0xFFFFF);
+            out = out + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
 
 # Compare codepoint runs a (alen long) and b (blen long): lexicographically,
-# then shorter first. Returns 0 - 1, 0 or 1.
+# then shorter first. Returns 0 - 1, 0 or 1. Internal.
 fn _kashi_seq_cmp(acps, alen, bcps, blen) {
     var n = alen;
     if (blen < n) { n = blen; }
@@ -165,444 +256,292 @@ fn _kashi_seq_cmp(acps, alen, bcps, blen) {
     return 0;
 }
 
-# 1 if record `a` orders after record `b`: by codepoint (kind 0) or by
-# codepoint run (kind 1), then by glyph.
-fn _kashi_rec_gt(arr, a, b, kind) {
-    var size = 16;
-    var goff = 8;
-    if (kind == 1) { size = 24; goff = 16; }
-    var ra = arr + a * size;
-    var rb = arr + b * size;
-    var c = 0;
-    if (kind == 0) {
-        if (load64(ra) > load64(rb)) { c = 1; }
-        if (load64(ra) < load64(rb)) { c = 0 - 1; }
-    }
-    if (kind == 1) {
-        c = _kashi_seq_cmp(load64(ra), load64(ra + 8), load64(rb), load64(rb + 8));
-    }
+# 1 if sequence record `a` orders after record `b` (codepoints, then glyph),
+# else 0. Internal.
+fn _kashi_seq_gt(a, b) {
+    var c = _kashi_seq_cmp(load64(a), load64(a + 8), load64(b), load64(b + 8));
     if (c > 0) { return 1; }
     if (c < 0) { return 0; }
-    if (load64(ra + goff) > load64(rb + goff)) { return 1; }
+    if (load64(a + 16) > load64(b + 16)) { return 1; }
     return 0;
 }
 
-fn _kashi_rec_swap(arr, a, b, kind) {
-    var size = 16;
-    if (kind == 1) { size = 24; }
-    var ra = arr + a * size;
-    var rb = arr + b * size;
-    var off = 0;
-    while (off < size) {
-        var t = load64(ra + off);
-        store64(ra + off, load64(rb + off));
-        store64(rb + off, t);
-        off = off + 8;
-    }
+# Copy one 24-byte sequence record. Internal.
+fn _kashi_seq_copy(dst, src) {
+    store64(dst, load64(src));
+    store64(dst + 8, load64(src + 8));
+    store64(dst + 16, load64(src + 16));
     return 0;
 }
 
-# Sift the record at `root` down a max-heap of the first `n` records.
-fn _kashi_rec_sift(arr, root, n, kind) {
-    var r = root;
-    var going = 1;
-    while (going == 1) {
-        var child = r * 2 + 1;
-        if (child >= n) { going = 0; }
-        if (going == 1) {
-            if (child + 1 < n) {
-                if (_kashi_rec_gt(arr, child + 1, child, kind) == 1) { child = child + 1; }
-            }
-            var bigger = _kashi_rec_gt(arr, child, r, kind);
-            if (bigger == 1) {
-                _kashi_rec_swap(arr, r, child, kind);
-                r = child;
-            }
-            if (bigger == 0) { going = 0; }
-        }
-    }
-    return 0;
-}
-
-# Heapsort `n` records ascending: O(n log n) on any input, in place, no
-# allocation. The four insertion sorts this replaces were quadratic, so a
-# hostile 256 KiB table took ~200 s to load (audit 2026-10-30, L1).
-fn _kashi_rec_sort(arr, n, kind) {
-    if (n < 2) { return 0; }
-    var i = n / 2;
-    while (i > 0) {
-        i = i - 1;
-        _kashi_rec_sift(arr, i, n, kind);
-    }
-    var last = n - 1;
-    while (last > 0) {
-        _kashi_rec_swap(arr, 0, last, kind);
-        _kashi_rec_sift(arr, 0, last, kind);
-        last = last - 1;
-    }
-    return 0;
-}
-
-# Sift for codepoint pairs with the comparison inlined: the map sort's hot
-# loop, without the call per compare that _kashi_rec_sift pays.
-fn _kashi_pair_sift(arr, root, n) {
-    var r = root;
-    var going = 1;
-    while (going == 1) {
-        var child = r * 2 + 1;
-        if (child >= n) { going = 0; }
-        if (going == 1) {
-            var cc = load64(arr + child * 16);
-            var cg = load64(arr + child * 16 + 8);
-            if (child + 1 < n) {
-                var dc = load64(arr + (child + 1) * 16);
-                var dg = load64(arr + (child + 1) * 16 + 8);
-                var right = 0;
-                if (dc > cc) { right = 1; }
-                if (dc == cc) {
-                    if (dg > cg) { right = 1; }
-                }
-                if (right == 1) {
-                    child = child + 1;
-                    cc = dc;
-                    cg = dg;
-                }
-            }
-            var rc = load64(arr + r * 16);
-            var rg = load64(arr + r * 16 + 8);
-            var bigger = 0;
-            if (cc > rc) { bigger = 1; }
-            if (cc == rc) {
-                if (cg > rg) { bigger = 1; }
-            }
-            if (bigger == 1) {
-                store64(arr + r * 16, cc);
-                store64(arr + r * 16 + 8, cg);
-                store64(arr + child * 16, rc);
-                store64(arr + child * 16 + 8, rg);
-                r = child;
-            }
-            if (bigger == 0) { going = 0; }
-        }
-    }
-    return 0;
-}
-
-# Sort `n` codepoint pairs and drop repeated codepoints; returns the count
-# kept. Pairs already in order — most real fonts' tables, and every PCF —
-# skip the sort after one linear check, so a typical load costs what it did
-# under insertion sort; anything else heapsorts. Of a run of pairs with one
-# codepoint the HIGHEST glyph index stays — the Linux console's rule, where
-# a later table entry overwrites an earlier one. Until 1.3.0 the winner
-# depended on the map's size (ADR 0012).
-fn _kashi_pairs_finish(arr, n) {
+# Sort `n` sequence records by a bottom-up merge; `seqs` has room for 2 * n,
+# the second half being the scratch. Returns whichever half the result ended
+# in. Comparing two sequences costs their common length, so the sort has to
+# bound that and not only the number of compares: each merge compare costs
+# at most the length of the record it places, so a pass costs at most the
+# table's codepoints, and the sort O(codepoints * log n) on any input. (A
+# heapsort can compare the same two long sequences thousands of times.)
+# Internal.
+fn _kashi_seqs_sort(seqs, n) {
     var sorted = 1;
     var i = 1;
     while (i < n) {
-        var pc = load64(arr + (i - 1) * 16);
-        var cc = load64(arr + i * 16);
-        if (pc > cc) {
-            sorted = 0;
-            i = n;
-        }
-        if (pc == cc) {
-            if (load64(arr + (i - 1) * 16 + 8) > load64(arr + i * 16 + 8)) {
-                sorted = 0;
-                i = n;
+        if (_kashi_seq_gt(seqs + (i - 1) * 24, seqs + i * 24) == 1) { sorted = 0; i = n; }
+        i = i + 1;
+    }
+    if (sorted == 1) { return seqs; }
+    var src = seqs;
+    var dst = seqs + n * 24;
+    var w = 1;
+    while (w < n) {
+        var lo = 0;
+        while (lo < n) {
+            var mid = lo + w;
+            if (mid > n) { mid = n; }
+            var end = mid + w;
+            if (end > n) { end = n; }
+            var a = lo;
+            var b = mid;
+            var k = lo;
+            while (k < end) {
+                # The left run's head goes next, unless that run is used up
+                # or its head orders after the right run's.
+                var right = 0;
+                if (a >= mid) { right = 1; }
+                if (a < mid && b < end) { right = _kashi_seq_gt(src + a * 24, src + b * 24); }
+                if (right == 1) {
+                    _kashi_seq_copy(dst + k * 24, src + b * 24);
+                    b = b + 1;
+                }
+                else {
+                    _kashi_seq_copy(dst + k * 24, src + a * 24);
+                    a = a + 1;
+                }
+                k = k + 1;
             }
+            lo = end;
+        }
+        var t = src;
+        src = dst;
+        dst = t;
+        w = w * 2;
+    }
+    return src;
+}
+
+# Drop repeated sequences from `n` sorted records: of equal ones the last,
+# the highest glyph, stays. Returns the count kept. Internal.
+fn _kashi_seqs_dedup(seqs, n) {
+    var out = 0;
+    var i = 0;
+    while (i < n) {
+        var keep = 1;
+        var e = seqs + i * 24;
+        if (i + 1 < n) {
+            if (_kashi_seq_cmp(load64(e), load64(e + 8), load64(e + 24), load64(e + 32)) == 0) { keep = 0; }
+        }
+        if (keep == 1) {
+            _kashi_seq_copy(seqs + out * 24, e);
+            out = out + 1;
         }
         i = i + 1;
     }
-    if (sorted == 0) {
-        var k = n / 2;
-        while (k > 0) {
-            k = k - 1;
-            _kashi_pair_sift(arr, k, n);
-        }
-        var last = n - 1;
-        while (last > 0) {
-            _kashi_rec_swap(arr, 0, last, 0);
-            _kashi_pair_sift(arr, 0, last);
-            last = last - 1;
-        }
-    }
-    var w = 0;
-    var r = 0;
-    while (r < n) {
-        var keep = 1;
-        if (r + 1 < n) {
-            if (load64(arr + (r + 1) * 16) == load64(arr + r * 16)) { keep = 0; }
-        }
-        if (keep == 1) {
-            store64(arr + w * 16, load64(arr + r * 16));
-            store64(arr + w * 16 + 8, load64(arr + r * 16 + 8));
-            w = w + 1;
-        }
-        r = r + 1;
-    }
-    return w;
+    return out;
 }
 
-# Sort `n` sequence records and drop repeated sequences (the highest glyph
-# stays, as for codepoints); returns the count kept. The records point into
-# a shared codepoint store, which does not move. Until 1.3.0 the lookup
-# scanned every record, ~0.8 ms a call on a hostile font (audit 2026-10-30,
-# L2).
-fn _kashi_seqs_finish(seqs, n) {
-    _kashi_rec_sort(seqs, n, 1);
-    var w = 0;
-    var r = 0;
-    while (r < n) {
-        var keep = 1;
-        if (r + 1 < n) {
-            var a = seqs + r * 24;
-            var b = seqs + (r + 1) * 24;
-            if (_kashi_seq_cmp(load64(a), load64(a + 8), load64(b), load64(b + 8)) == 0) { keep = 0; }
-        }
-        if (keep == 1) {
-            store64(seqs + w * 24, load64(seqs + r * 24));
-            store64(seqs + w * 24 + 8, load64(seqs + r * 24 + 8));
-            store64(seqs + w * 24 + 16, load64(seqs + r * 24 + 16));
-            w = w + 1;
-        }
-        r = r + 1;
-    }
-    return w;
+# A map under construction: the three arrays and how many entries of each.
+# A table is walked twice by the SAME function, first with every count 0 and
+# then with the arrays allocated to the counts that walk returned. A walk
+# stores an entry only while it is below the count it was given, so the
+# first walk only counts, and the second cannot write past an array even if
+# the caller's buffer changes in between. Internal.
+enum _KashiMapBuild {
+    _KASHI_MB_PAIRS = 0;     # {u64 codepoint, u64 glyph} pairs
+    _KASHI_MB_NPAIRS = 8;
+    _KASHI_MB_SEQS = 16;     # {u64 cps_ptr, u64 length, u64 glyph} records
+    _KASHI_MB_NSEQS = 24;
+    _KASHI_MB_CPS = 32;      # the codepoints of every sequence, back to back
+    _KASHI_MB_NCPS = 40;
 }
 
-# Build the codepoint->glyph map for a font of `count` glyphs from its PSF
-# Unicode table (bytes [unioff, len) of `buf`, decoded per `kind`). Two
-# passes: count single-codepoint mappings, then fill the pairs and finish
-# them (_kashi_pairs_finish). Writes the pair array to out + 0 and its count
-# to out + 8 (0 and 0 when the table maps no single codepoint). Returns 0, or
-# 0 - 1 if the allocation failed. Bounded by `len` and `count`; a malformed
-# table just yields a shorter map, never a crash. Sequence entries (after a
-# separator) are skipped. Internal.
-fn _kashi_build_umap(buf, len, kind, unioff, count, out) {
-    store64(out + 0, 0);
-    store64(out + 8, 0);
+# Walk the PSF Unicode table at [unioff, len) of `buf`: count what it maps
+# for glyphs below `count`, and store what `mb` has room for. A malformed or
+# cut table ends the walk; what came before it stands. Internal.
+fn _kashi_walk_table(buf, len, kind, unioff, count, mb) {
+    var pairs = load64(mb + _KASHI_MB_PAIRS);
+    var seqs = load64(mb + _KASHI_MB_SEQS);
+    var cps = load64(mb + _KASHI_MB_CPS);
+    var npairs = load64(mb + _KASHI_MB_NPAIRS);
+    var nseqs = load64(mb + _KASHI_MB_NSEQS);
+    var ncps = load64(mb + _KASHI_MB_NCPS);
     var tok[24];
-
-    # Pass 1 — count single codepoints belonging to a real glyph.
-    var n = 0;
+    var np = 0;
+    var ns = 0;
+    var nc = 0;
     var pos = unioff;
     var glyph = 0;
     var inseq = 0;
+    var run = 0;             # codepoints in the open sequence, after the nc closed ones
     while (pos < len) {
         kashi_psf_uni_token(buf, pos, len, kind, &tok);
         var t = load64(&tok + KASHI_UT_TYPE);
-        if (t == KASHI_TOK_END) { pos = len; }
-        if (t != KASHI_TOK_END) {
-            pos = load64(&tok + KASHI_UT_NEXT);
-            if (t == KASHI_TOK_CP) {
-                if (inseq == 0) {
-                    if (glyph < count) { n = n + 1; }
+        pos = load64(&tok + KASHI_UT_NEXT);    # = len at KASHI_TOK_END
+        if (t == KASHI_TOK_CP) {
+            if (inseq == 0) {
+                if (np < npairs) {
+                    store64(pairs + np * 16, load64(&tok + KASHI_UT_CP));
+                    store64(pairs + np * 16 + 8, glyph);
                 }
+                np = np + 1;
             }
-            if (t == KASHI_TOK_SEQ) { inseq = 1; }
-            if (t == KASHI_TOK_TERM) {
-                glyph = glyph + 1;
-                inseq = 0;
+            else {
+                if (nc + run < ncps) { store64(cps + (nc + run) * 8, load64(&tok + KASHI_UT_CP)); }
+                run = run + 1;
             }
         }
+        if (t == KASHI_TOK_SEQ || t == KASHI_TOK_TERM) {
+            # Either one closes the open sequence; an empty one maps nothing.
+            # Its codepoints count only here: a sequence the end of the table
+            # cuts off is dropped, and must not count towards `cps`.
+            if (run > 0) {
+                if (ns < nseqs) {
+                    store64(seqs + ns * 24, cps + nc * 8);
+                    store64(seqs + ns * 24 + 8, run);
+                    store64(seqs + ns * 24 + 16, glyph);
+                }
+                ns = ns + 1;
+                nc = nc + run;
+            }
+            run = 0;
+            inseq = 1;
+        }
+        if (t == KASHI_TOK_TERM) {
+            inseq = 0;
+            glyph = glyph + 1;
+            if (glyph >= count) { pos = len; }    # later entries map nothing
+        }
     }
-    if (n == 0) { return 0; }
+    store64(mb + _KASHI_MB_NPAIRS, np);
+    store64(mb + _KASHI_MB_NSEQS, ns);
+    store64(mb + _KASHI_MB_NCPS, nc);
+    return 0;
+}
 
-    var arr = alloc(n * 16);
-    if (arr == 0) { return 0 - 1; }
-
-    # Pass 2 — fill (codepoint, glyph) pairs.
-    var w = 0;
-    pos = unioff;
-    glyph = 0;
-    inseq = 0;
-    while (pos < len) {
-        kashi_psf_uni_token(buf, pos, len, kind, &tok);
-        var t2 = load64(&tok + KASHI_UT_TYPE);
-        if (t2 == KASHI_TOK_END) { pos = len; }
-        if (t2 != KASHI_TOK_END) {
-            pos = load64(&tok + KASHI_UT_NEXT);
-            if (t2 == KASHI_TOK_CP) {
-                if (inseq == 0) {
+# The same walk over a text table (docs/api/attach.md): one line per glyph,
+# "0x<index> U+<cp> [U+<cp> ...] [# comment]", blank and comment lines
+# skipped. Returns 0, or 0 - 3 on a syntax error. Internal.
+fn _kashi_walk_text(buf, len, count, mb) {
+    var pairs = load64(mb + _KASHI_MB_PAIRS);
+    var npairs = load64(mb + _KASHI_MB_NPAIRS);
+    var num[16];
+    var np = 0;
+    var p = 0;
+    while (p < len) {
+        var next = _kashi_tab_eol(buf, p, len) + 1;
+        var le = next - 1;
+        # 1.3.1: a CRLF line ends at its CR, as psfaddtable reads it.
+        if (le > p) {
+            if (load8(buf + le - 1) == 0x0D) { le = le - 1; }
+        }
+        var q = _kashi_tab_ws(buf, p, le);
+        if (q < le) {
+            if (load8(buf + q) == 0x23) { q = le; }
+        }
+        if (q < le) {
+            if (_kashi_tab_pfx2(buf, q, le, 0x30, 0x78) == 0) {
+                if (_kashi_tab_pfx2(buf, q, le, 0x30, 0x58) == 0) { return 0 - 3; }
+            }
+            if (_kashi_tab_hex(buf, q + 2, le, &num) == 0) { return 0 - 3; }
+            var glyph = load64(&num + 0);
+            q = _kashi_tab_ws(buf, load64(&num + 8), le);
+            while (q < le) {
+                if (load8(buf + q) == 0x23) { q = le; }
+                if (q < le) {
+                    if (_kashi_tab_pfx2(buf, q, le, 0x55, 0x2B) == 0) { return 0 - 3; }
+                    if (_kashi_tab_hex(buf, q + 2, le, &num) == 0) { return 0 - 3; }
+                    var cp = load64(&num + 0);
+                    # A Unicode scalar: nothing past U+10FFFF, no surrogate
+                    # (audit 2026-10-30, L9).
+                    if (cp > 0x10FFFF) { return 0 - 3; }
+                    if (cp >= 0xD800) {
+                        if (cp <= 0xDFFF) { return 0 - 3; }
+                    }
+                    # A line for a glyph the font does not have is skipped.
                     if (glyph < count) {
-                        if (w < n) {
-                            store64(arr + w * 16 + 0, load64(&tok + KASHI_UT_CP));
-                            store64(arr + w * 16 + 8, glyph);
-                            w = w + 1;
+                        if (np < npairs) {
+                            store64(pairs + np * 16, cp);
+                            store64(pairs + np * 16 + 8, glyph);
                         }
+                        np = np + 1;
                     }
+                    q = _kashi_tab_ws(buf, load64(&num + 8), le);
                 }
             }
-            if (t2 == KASHI_TOK_SEQ) { inseq = 1; }
-            if (t2 == KASHI_TOK_TERM) {
-                glyph = glyph + 1;
-                inseq = 0;
-            }
         }
+        p = next;
     }
-
-    store64(out + 0, arr);
-    store64(out + 8, _kashi_pairs_finish(arr, w));
+    store64(mb + _KASHI_MB_NPAIRS, np);
     return 0;
 }
 
-# Build the sequence (ligature) list for a font of `count` glyphs: walk the
-# same PSF Unicode table _kashi_build_umap consumes, this time harvesting
-# multi-codepoint runs that follow a SEQ separator. Each sequence becomes one
-# record `{cps_ptr, length, glyph}` (24 bytes), with all codepoints packed
-# into one flat backing store. Two passes: count sequences + total
-# codepoints, then alloc both, fill, and sort the records
-# (_kashi_seqs_finish) for kashi_font_seq_glyph's binary search. Writes the
-# records to out + 0, their count to out + 8 and the backing store to
-# out + 16 (all 0 when there are none). Returns 0, or 0 - 1 if an
-# allocation failed. Internal.
-fn _kashi_build_useqs(buf, len, kind, unioff, count, out) {
-    store64(out + 0, 0);
-    store64(out + 8, 0);
-    store64(out + 16, 0);
-    var tok[24];
-
-    # Pass 1 — count sequences and total codepoint length.
-    var nseqs = 0;
-    var ntotal = 0;
-    var pos = unioff;
-    var glyph = 0;
-    var inseq = 0;
-    var curlen = 0;
-    while (pos < len) {
-        kashi_psf_uni_token(buf, pos, len, kind, &tok);
-        var t = load64(&tok + KASHI_UT_TYPE);
-        if (t == KASHI_TOK_END) { pos = len; }
-        if (t != KASHI_TOK_END) {
-            pos = load64(&tok + KASHI_UT_NEXT);
-            if (t == KASHI_TOK_SEQ) {
-                if (inseq == 1) {
-                    if (curlen > 0) {
-                        if (glyph < count) {
-                            nseqs = nseqs + 1;
-                            ntotal = ntotal + curlen;
-                        }
-                    }
-                }
-                inseq = 1;
-                curlen = 0;
-            }
-            if (t == KASHI_TOK_TERM) {
-                if (inseq == 1) {
-                    if (curlen > 0) {
-                        if (glyph < count) {
-                            nseqs = nseqs + 1;
-                            ntotal = ntotal + curlen;
-                        }
-                    }
-                }
-                glyph = glyph + 1;
-                inseq = 0;
-                curlen = 0;
-            }
-            if (t == KASHI_TOK_CP) {
-                if (inseq == 1) { curlen = curlen + 1; }
-            }
-        }
-    }
-    if (nseqs == 0) { return 0; }
-
-    var seqs = alloc(nseqs * 24);
-    if (seqs == 0) { return 0 - 1; }
-    var cps = alloc(ntotal * 8);
-    if (cps == 0) { return 0 - 1; }
-
-    # Pass 2 — fill records and the codepoint backing store.
-    var w = 0;
-    var wcps = 0;
-    var curstart = 0;
-    pos = unioff;
-    glyph = 0;
-    inseq = 0;
-    curlen = 0;
-    while (pos < len) {
-        kashi_psf_uni_token(buf, pos, len, kind, &tok);
-        var t2 = load64(&tok + KASHI_UT_TYPE);
-        if (t2 == KASHI_TOK_END) { pos = len; }
-        if (t2 != KASHI_TOK_END) {
-            pos = load64(&tok + KASHI_UT_NEXT);
-            if (t2 == KASHI_TOK_SEQ) {
-                if (inseq == 1) {
-                    if (curlen > 0) {
-                        if (glyph < count) {
-                            if (w < nseqs) {
-                                store64(seqs + w * 24 + 0, cps + curstart * 8);
-                                store64(seqs + w * 24 + 8, curlen);
-                                store64(seqs + w * 24 + 16, glyph);
-                                w = w + 1;
-                            }
-                        }
-                    }
-                }
-                inseq = 1;
-                curstart = wcps;
-                curlen = 0;
-            }
-            if (t2 == KASHI_TOK_TERM) {
-                if (inseq == 1) {
-                    if (curlen > 0) {
-                        if (glyph < count) {
-                            if (w < nseqs) {
-                                store64(seqs + w * 24 + 0, cps + curstart * 8);
-                                store64(seqs + w * 24 + 8, curlen);
-                                store64(seqs + w * 24 + 16, glyph);
-                                w = w + 1;
-                            }
-                        }
-                    }
-                }
-                glyph = glyph + 1;
-                inseq = 0;
-                curlen = 0;
-            }
-            if (t2 == KASHI_TOK_CP) {
-                if (inseq == 1) {
-                    if (wcps < ntotal) {
-                        store64(cps + wcps * 8, load64(&tok + KASHI_UT_CP));
-                        wcps = wcps + 1;
-                        curlen = curlen + 1;
-                    }
-                }
-            }
-        }
-    }
-
-    store64(out + 0, seqs);
-    store64(out + 8, _kashi_seqs_finish(seqs, w));
-    store64(out + 16, cps);
-    return 0;
+# Walk the table for _kashi_build_maps; `kind` 0 = text, 1 / 2 = PSF1 / PSF2
+# binary. Internal.
+fn _kashi_walk(buf, len, kind, unioff, count, mb) {
+    if (kind == 0) { return _kashi_walk_text(buf, len, count, mb); }
+    return _kashi_walk_table(buf, len, kind, unioff, count, mb);
 }
 
-# Build both maps for a font of `count` glyphs from the PSF Unicode table at
-# [unioff, len) of `buf`, into the 40-byte `maps` block _kashi_rt_register
-# takes. A table that maps no single codepoint gets the empty map, never
-# "no map": the font is codepoint-addressed by its table either way.
-# Returns 0, 0 - 1 if an allocation failed, or 0 - 2 if the table yields
-# nothing at all (no single codepoint and no sequence). Internal.
+# Build a font's maps from the table at [unioff, len) of `buf` into `maps`, a
+# 40-byte {umap, ucount, seqs, seqcount, seqdata} block: the codepoint map (or
+# the empty map, so that a font with a table is always table-addressed) and
+# the sequence list. The one place that turns a table into maps, for the PSF
+# loader and both attach calls. Returns 0, or
+#   0 - 1  an allocation failed, or `buf` changed while it was being read
+#   0 - 2  the table maps nothing (`maps` is still valid: the empty map)
+#   0 - 3  syntax error in a text table
+# Internal.
 fn _kashi_build_maps(buf, len, kind, unioff, count, maps) {
-    var um[16];
-    var sq[24];
-    if (_kashi_build_umap(buf, len, kind, unioff, count, &um) != 0) { return 0 - 1; }
-    if (_kashi_build_useqs(buf, len, kind, unioff, count, &sq) != 0) { return 0 - 1; }
-    var umap = load64(&um + 0);
-    var ucount = load64(&um + 8);
-    var seqcount = load64(&sq + 8);
-    store64(maps + 0, umap);
-    store64(maps + 8, ucount);
-    store64(maps + 16, load64(&sq + 0));
-    store64(maps + 24, seqcount);
-    store64(maps + 32, load64(&sq + 16));
-    if (umap == 0) {
-        store64(maps + 0, &_kashi_empty_map);
-        store64(maps + 8, 0);
+    store64(maps + 0, &_kashi_empty_map);
+    store64(maps + 8, 0);
+    store64(maps + 16, 0);
+    store64(maps + 24, 0);
+    store64(maps + 32, 0);
+    var mb[48];
+    memset(&mb, 0, 48);
+    if (_kashi_walk(buf, len, kind, unioff, count, &mb) != 0) { return 0 - 3; }
+    var np = load64(&mb + _KASHI_MB_NPAIRS);
+    var ns = load64(&mb + _KASHI_MB_NSEQS);
+    var nc = load64(&mb + _KASHI_MB_NCPS);
+    if (np + ns == 0) { return 0 - 2; }
+    var pairs = 0;
+    var seqs = 0;
+    var cps = 0;
+    if (np > 0) {
+        pairs = alloc(np * 16);
+        if (pairs == 0) { return 0 - 1; }
     }
-    if (ucount == 0) {
-        if (seqcount == 0) { return 0 - 2; }
+    if (ns > 0) {
+        seqs = alloc(ns * 48);    # the records, and _kashi_seqs_sort's scratch
+        if (seqs == 0) { return 0 - 1; }
+        cps = alloc(nc * 8);
+        if (cps == 0) { return 0 - 1; }
+    }
+    store64(&mb + _KASHI_MB_PAIRS, pairs);
+    store64(&mb + _KASHI_MB_SEQS, seqs);
+    store64(&mb + _KASHI_MB_CPS, cps);
+    if (_kashi_walk(buf, len, kind, unioff, count, &mb) != 0) { return 0 - 1; }
+    if (load64(&mb + _KASHI_MB_NPAIRS) != np) { return 0 - 1; }
+    if (load64(&mb + _KASHI_MB_NSEQS) != ns) { return 0 - 1; }
+    if (load64(&mb + _KASHI_MB_NCPS) != nc) { return 0 - 1; }
+    if (np > 0) {
+        store64(maps + 0, pairs);
+        store64(maps + 8, _kashi_pairs_finish(pairs, np));
+    }
+    if (ns > 0) {
+        seqs = _kashi_seqs_sort(seqs, ns);
+        store64(maps + 16, seqs);
+        store64(maps + 24, _kashi_seqs_dedup(seqs, ns));
+        store64(maps + 32, cps);
     }
     return 0;
 }
@@ -619,15 +558,17 @@ fn _kashi_rt_cp_to_glyph(rec, cp) {
         if (cp >= count) { return 0 - 1; }
         return cp;
     }
-    var ucount = load64(rec + _KASHI_RT_UCOUNT);
     var lo = 0;
-    var hi = ucount - 1;
+    var hi = load64(rec + _KASHI_RT_UCOUNT) - 1;
     while (lo <= hi) {
-        var mid = lo + (hi - lo) / 2;
-        var mc = load64(umap + mid * 16 + 0);
-        if (mc == cp) { return load64(umap + mid * 16 + 8); }
+        var mid = (lo + hi) >> 1;
+        var e = umap + mid * 16;
+        var mc = load64(e);
         if (mc < cp) { lo = mid + 1; }
-        if (mc > cp) { hi = mid - 1; }
+        else {
+            if (mc == cp) { return load64(e + 8); }
+            hi = mid - 1;
+        }
     }
     return 0 - 1;
 }
@@ -666,6 +607,21 @@ fn kashi_register_font(width, height, glyph_data, glyph_count) {
 # loaded what fit, and on a FIFO or a tty blocked forever (audit
 # 2026-10-30, L3 / L4 / L5).
 
+# Read `fd` to its end, or until `buf` holds `room` bytes; it holds `total`
+# already. Returns how many it holds then, or 0 - 1 on a read error. A read
+# interrupted by a signal (-EINTR, 0 - 4) is retried. Internal.
+fn _kashi_read_rest(fd, buf, total, room) {
+    while (total < room) {
+        var n = file_read(fd, buf + total, room - total);
+        if (n == 0) { return total; }
+        if (n > 0) { total = total + n; }
+        else {
+            if (n != 0 - 4) { return 0 - 1; }
+        }
+    }
+    return total;
+}
+
 # Read the whole file at `path` into a buffer sized to it. Returns the
 # buffer and stores its byte count at `nout`; or returns 0 and stores the
 # KashiResult code at `nout`: KASHI_EINVAL for a path that cannot be read,
@@ -674,18 +630,10 @@ fn kashi_register_font(width, height, glyph_data, glyph_count) {
 fn _kashi_read_file(path, cap, nout) {
     store64(nout, KASHI_EINVAL);
     if (path == 0) { return 0; }
-    #ifdef CYRIUS_TARGET_AGNOS
+    #ifndef CYRIUS_TARGET_LINUX
     return _kashi_read_bounded(path, cap, nout);
     #endif
-    #ifdef CYRIUS_TARGET_WIN
-    return _kashi_read_bounded(path, cap, nout);
-    #endif
-    #ifdef CYRIUS_TARGET_MACOS
-    return _kashi_read_bounded(path, cap, nout);
-    #endif
-    #ifndef CYRIUS_TARGET_AGNOS
-    #ifndef CYRIUS_TARGET_WIN
-    #ifndef CYRIUS_TARGET_MACOS
+    #ifdef CYRIUS_TARGET_LINUX
     # Linux (x86_64 and aarch64). O_NONBLOCK: opening a FIFO never waits for
     # a writer. 256 = O_NOCTTY on both arches: a tty never becomes the
     # caller's controlling terminal. Then fstat the OPEN descriptor (no
@@ -700,24 +648,8 @@ fn _kashi_read_file(path, cap, nout) {
     if (size < 1) { file_close(fd); store64(nout, KASHI_EFORMAT); return 0; }
     var buf = alloc(size + 1);
     if (buf == 0) { file_close(fd); return 0; }
-    # Read to EOF. One byte of room past `size` catches a file that grew
-    # since the fstat; a read interrupted by a signal (-EINTR) is retried.
-    var total = 0;
-    var going = 1;
-    while (going == 1) {
-        var n = file_read(fd, buf + total, size + 1 - total);
-        if (n == 0) { going = 0; }
-        if (n > 0) {
-            total = total + n;
-            if (total > size) { going = 0; }
-        }
-        if (n < 0) {
-            if (n != 0 - 4) {
-                total = 0 - 1;
-                going = 0;
-            }
-        }
-    }
+    # One byte of room past `size` catches a file that grew since the fstat.
+    var total = _kashi_read_rest(fd, buf, 0, size + 1);
     file_close(fd);
     if (total < 0) { return 0; }
     if (total > size) { return 0; }
@@ -725,22 +657,41 @@ fn _kashi_read_file(path, cap, nout) {
     store64(nout, total);
     return buf;
     #endif
-    #endif
-    #endif
 }
 
-# The other targets' reader: up to cap + 1 bytes through the stdlib, so a
-# file larger than `cap` is refused rather than cut. Same contract as
-# _kashi_read_file. Internal.
+# Every other target's reader. It asks the open file for its size, so a
+# missing, empty or over-cap file allocates nothing (until 1.3.1 this took
+# the full cap before the open). What reports no size (a pipe; agnos's
+# /fonts) is read into a buffer of the full cap, as before. Same contract as
+# _kashi_read_file, but a special file can block here: only Linux has the
+# non-blocking open and the fstat above. It calls nothing newer than cyrius
+# 6.6.3's stdlib. Internal.
 fn _kashi_read_bounded(path, cap, nout) {
     store64(nout, KASHI_EINVAL);
-    var buf = alloc(cap + 1);
-    if (buf == 0) { return 0; }
-    var n = file_read_all(path, buf, cap + 1);
-    if (n < 0) { return 0; }
-    if (n > cap) { return 0; }
-    if (n == 0) { store64(nout, KASHI_EFORMAT); return 0; }
-    store64(nout, n);
+    var fd = file_open(path, 0, 0);
+    if (fd < 0) { return 0; }
+    var size = xlseek(fd, 0, 2);
+    if (size > cap) { file_close(fd); return 0; }
+    if (size > 0) {
+        if (xlseek(fd, 0, 0) != 0) { file_close(fd); return 0; }
+    }
+    else { size = cap; }
+    # One byte first: an empty file reports no size either.
+    var first[8];
+    var n = file_read(fd, &first, 1);
+    if (n < 1) {
+        file_close(fd);
+        if (n == 0) { store64(nout, KASHI_EFORMAT); }
+        return 0;
+    }
+    var buf = alloc(size + 1);
+    if (buf == 0) { file_close(fd); return 0; }
+    store8(buf, load8(&first));
+    var total = _kashi_read_rest(fd, buf, 1, size + 1);
+    file_close(fd);
+    if (total < 0) { return 0; }
+    if (total > size) { return 0; }
+    store64(nout, total);
     return buf;
 }
 
@@ -798,7 +749,8 @@ fn kashi_load_psf_file(path) {
 # codepoint→glyph map. ENCODING -1 glyphs are skipped (ADR 0008).
 # Returns font_id (>= KASHI_RT_FONT_BASE) or `0 - <KashiResult>`.
 
-# Translate a BDF-parser result code into the public KashiResult negative-form.
+# Translate a BDF-parser result code into the public KashiResult code (the
+# caller negates it).
 fn _kashi_bdf_to_result(rc) {
     if (rc == KASHI_BDF_OK) { return KASHI_OK; }
     if (rc == KASHI_BDF_EINVAL) { return KASHI_EINVAL; }
@@ -820,22 +772,24 @@ fn kashi_load_bdf(buf, len) {
     var charsize = load64(&hdr + BDF_PH_CHARSIZE);
     var dataoff = load64(&hdr + BDF_PH_DATAOFF);
 
-    # Single-pass over-allocate to the declared count and write each OK glyph
-    # into its slot; SKIP glyphs land in a scratch slot and are discarded.
-    # 1.3.0 (audit 2026-10-30, B2): bound that count by what the input can
-    # hold as well. Every glyph record spends at least 33 bytes on its five
-    # keywords (STARTCHAR, ENCODING, BBX, BITMAP, ENDCHAR), so the bytes from
-    # the first STARTCHAR on hold at most (len - dataoff) / 33 + 1 glyphs; a
-    # 400-byte file declaring CHARS 65536 no longer reserves 9 MiB.
-    var fit = (len - dataoff) / 33 + 1;
+    # One pass: reserve a slot per declared glyph and decode each glyph into
+    # the next free one. 1.3.0 (audit 2026-10-30, B2) bounded that count by
+    # what the input can hold, and 1.3.1 counts all of a record. The shortest
+    # is "STARTCHAR\n" 10 + "ENCODING 0\n" 11 + "BBX 1 1 0 0\n" 12 +
+    # "BITMAP\n" 7 + "ENDCHAR\n" 8 = 48 bytes, plus `height` rows of
+    # 2 * stride hex digits and a newline. So the store and the map together
+    # stay under half the input's size, whatever CHARS says.
+    var fit = (len - dataoff) / (48 + height + 2 * charsize) + 1;
     if (count > fit) { count = fit; }
     var owned = alloc(count * charsize);
     if (owned == 0) { return 0 - KASHI_EFORMAT; }
     var umap = alloc(count * 16);
     if (umap == 0) { return 0 - KASHI_EFORMAT; }
 
-    # Stack scratch for SKIP rows and for the "CHARS was a lie (too low)"
-    # detection path. 128 bytes = max charsize (32*4) per ADR 0005.
+    # A skipped glyph is decoded into the next free slot too, and the next
+    # kept glyph overwrites it. `scratch` takes over once every slot is used:
+    # for skipped glyphs, and for the one that shows CHARS was too low. 128
+    # bytes = max charsize (32 * 4) per ADR 0005.
     var scratch[128];
 
     var gout[24];
@@ -924,55 +878,35 @@ fn kashi_load_pcf(buf, len) {
     var count = load64(&hdr + PCF_PH_COUNT);
     var charsize = load64(&hdr + PCF_PH_CHARSIZE);
 
+    # 1.3.1: what can still be wrong with the font is checked before the
+    # first allocation, because the bump heap never gives a block back: an
+    # encodings table that maps nothing, or a glyph outside the bitmap data.
+    # The map is sized to the cells that map a glyph, not to the encoded
+    # rectangle (1 MiB for any font from U+0020 to U+FFFD).
+    var mapped = _kashi_pcf_enc_walk(buf, &ctx, 0, 0);
+    if (mapped == 0) { return 0 - KASHI_EFORMAT; }
+    if (_kashi_pcf_glyphs_fit(buf, &ctx) == 0) { return 0 - KASHI_EFORMAT; }
+
     # Decode every glyph in source order. The runtime store mirrors the
-    # PCF's glyph index space; the cp-map below maps codepoints to those
-    # same indices (multiple cps can map to the same glyph index).
+    # PCF's glyph index space; the map holds those same indices (several
+    # codepoints can name one glyph).
     var owned = alloc(count * charsize);
     if (owned == 0) { return 0 - KASHI_EFORMAT; }
+    var umap = alloc(mapped * 16);
+    if (umap == 0) { return 0 - KASHI_EFORMAT; }
     var g = 0;
     while (g < count) {
         var grc = kashi_pcf_decode_glyph(buf, &ctx, g, owned + g * charsize, charsize);
         if (grc != KASHI_PCF_OK) { return 0 - KASHI_EFORMAT; }
         g = g + 1;
     }
-
-    # Walk the encoded codepoint range, collect (cp, glyph_idx) pairs.
-    # Worst case is range_b1 * range_b2 entries (≤ 65536 for plane-0 BMP).
-    var min_b1 = load64(&ctx + PCF_CTX_MIN_B1);
-    var max_b1 = load64(&ctx + PCF_CTX_MAX_B1);
-    var min_b2 = load64(&ctx + PCF_CTX_MIN_B2);
-    var max_b2 = load64(&ctx + PCF_CTX_MAX_B2);
-    var range_b1 = max_b1 - min_b1 + 1;
-    var range_b2 = max_b2 - min_b2 + 1;
-    var max_entries = range_b1 * range_b2;
-    var umap = alloc(max_entries * 16);
-    if (umap == 0) { return 0 - KASHI_EFORMAT; }
-
-    var w = 0;
-    var b1 = min_b1;
-    while (b1 <= max_b1) {
-        var b2 = min_b2;
-        while (b2 <= max_b2) {
-            var cp = (b1 << 8) | b2;
-            var idx = kashi_pcf_cp_to_idx(buf, &ctx, cp);
-            if (idx >= 0) {
-                if (w < max_entries) {
-                    store64(umap + w * 16 + 0, cp);
-                    store64(umap + w * 16 + 8, idx);
-                    w = w + 1;
-                }
-            }
-            b2 = b2 + 1;
-        }
-        b1 = b1 + 1;
-    }
-    if (w == 0) { return 0 - KASHI_EFORMAT; }
+    if (_kashi_pcf_enc_walk(buf, &ctx, umap, mapped) != mapped) { return 0 - KASHI_EFORMAT; }
 
     # The walk visits codepoints in ascending order, so the pairs arrive
-    # sorted; finishing them is linear-cost here and keeps one rule for
-    # every map (ADR 0012).
+    # sorted; finishing them is linear here and keeps one rule for every map
+    # (ADR 0012).
     store64(&maps + 0, umap);
-    store64(&maps + 8, _kashi_pairs_finish(umap, w));
+    store64(&maps + 8, _kashi_pairs_finish(umap, mapped));
     store64(&maps + 16, 0);
     store64(&maps + 24, 0);
     store64(&maps + 32, 0);
@@ -995,11 +929,11 @@ fn kashi_load_pcf_file(path) {
 #
 # Attach an externally-supplied codepoint→glyph mapping to an
 # already-loaded runtime font. Two source formats:
-#   * Binary — raw PSF1 (LE-u16) or PSF2 (UTF-8) Unicode-table bytes
-#     (the format psfaddtable / psfgettable emit when the PSF carries
-#     no inline table). Reuses _kashi_build_umap + _kashi_build_useqs.
-#   * Text — psfgettable-style: one line per glyph,
-#     "0x<hex_idx>  U+<hex_cp> [U+<hex_cp> ...]   # comment".
+#   * Binary — raw PSF1 (LE-u16) or PSF2 (UTF-8) Unicode-table bytes, as
+#     they follow the glyph data in a PSF that carries a table.
+#   * Text — the kbd tools' format (psfaddtable, psfgettable): one line per
+#     glyph, "0x<hex_idx>  U+<hex_cp> [U+<hex_cp> ...]   # comment". Their
+#     comma-joined sequences and glyph ranges are not read (ADR 0010).
 #
 # Replace semantics: a successful attach overwrites the record's umap/seqs
 # (the previous allocations leak-conceptually; the bump allocator reclaims
@@ -1042,12 +976,6 @@ fn _kashi_tab_eol(buf, pos, end) {
         }
     }
     return pos;
-}
-
-fn _kashi_tab_next_line(buf, pos, end) {
-    var e = _kashi_tab_eol(buf, pos, end);
-    if (e < end) { return e + 1; }
-    return end;
 }
 
 # Check whether buf[pos..pos+2] equals (p0, p1). Returns 1 if yes.
@@ -1099,126 +1027,20 @@ fn _kashi_tab_hex(buf, pos, end, out) {
     return 1;
 }
 
-# Text-tab parser. Walks `buf[0..len]`, parses each non-blank /
-# non-comment line as "0x<idx>  U+<cp> [U+<cp> ...]  # comment".
-# Builds the (cp, glyph_idx) pair array, sorts, attaches to `rec`.
-# Returns KASHI_OK on success, KASHI_EFORMAT on syntax error or
-# zero valid pairs. Internal.
-fn _kashi_attach_text_impl(rec, buf, len) {
-    var count = load64(rec + _KASHI_RT_COUNT);
-    var pair[16];
-
-    # Pass 1: count valid (cp, idx) pairs.
-    var n = 0;
-    var p = 0;
-    while (p < len) {
-        var le = _kashi_tab_eol(buf, p, len);
-        var ls = _kashi_tab_ws(buf, p, le);
-        if (ls < le) {
-            var c0 = load8(buf + ls);
-            if (c0 != 0x23) {
-                # 0x or 0X prefix required.
-                var is_0x = _kashi_tab_pfx2(buf, ls, le, 0x30, 0x78);
-                var is_0X = _kashi_tab_pfx2(buf, ls, le, 0x30, 0x58);
-                if (is_0x + is_0X == 0) { return KASHI_EFORMAT; }
-                if (_kashi_tab_hex(buf, ls + 2, le, &pair) == 0) {
-                    return KASHI_EFORMAT;
-                }
-                var glyph = load64(&pair + 0);
-                var q = load64(&pair + 8);
-                q = _kashi_tab_ws(buf, q, le);
-                var more = 1;
-                while (more == 1) {
-                    if (q >= le) { more = 0; }
-                    if (more == 1) {
-                        var cc = load8(buf + q);
-                        if (cc == 0x23) { more = 0; }
-                        if (more == 1) {
-                            if (_kashi_tab_pfx2(buf, q, le, 0x55, 0x2B) == 0) {
-                                return KASHI_EFORMAT;
-                            }
-                            if (_kashi_tab_hex(buf, q + 2, le, &pair) == 0) {
-                                return KASHI_EFORMAT;
-                            }
-                            # 1.3.0 (audit 2026-10-30, L9): a U+ value must be
-                            # a Unicode scalar, as the binary tables' decoder
-                            # requires — not a surrogate, not past U+10FFFF.
-                            var cpv = load64(&pair + 0);
-                            if (cpv > 0x10FFFF) { return KASHI_EFORMAT; }
-                            if (cpv >= 0xD800) {
-                                if (cpv <= 0xDFFF) { return KASHI_EFORMAT; }
-                            }
-                            q = load64(&pair + 8);
-                            if (glyph < count) { n = n + 1; }
-                            q = _kashi_tab_ws(buf, q, le);
-                        }
-                    }
-                }
-            }
-        }
-        p = _kashi_tab_next_line(buf, p, len);
+# Attach a table to a runtime font: `kind` 1 / 2 = PSF1 / PSF2 binary, 0 =
+# text. The maps are built aside and stored only on success, so a table that
+# does not parse, or maps nothing, leaves the font's existing map alone
+# (audits 0.8.0 F9 and 2026-10-30 L8). Internal.
+fn _kashi_attach(font_id, buf, len, kind) {
+    if (buf == 0) { return 0 - KASHI_EINVAL; }
+    if (len < 0) { return 0 - KASHI_EINVAL; }
+    var rec = _kashi_rt_get(font_id);    # 0 for a built-in: attach is runtime-only
+    if (rec == 0) { return 0 - KASHI_EINVAL; }
+    var maps[40];
+    if (_kashi_build_maps(buf, len, kind, 0, load64(rec + _KASHI_RT_COUNT), &maps) != 0) {
+        return 0 - KASHI_EFORMAT;
     }
-    if (n == 0) { return KASHI_EFORMAT; }
-
-    # Pass 2: alloc and fill.
-    var arr = alloc(n * 16);
-    if (arr == 0) { return KASHI_EFORMAT; }
-    var w = 0;
-    p = 0;
-    while (p < len) {
-        var le = _kashi_tab_eol(buf, p, len);
-        var ls = _kashi_tab_ws(buf, p, le);
-        if (ls < le) {
-            var c0 = load8(buf + ls);
-            if (c0 != 0x23) {
-                var is_0x2 = _kashi_tab_pfx2(buf, ls, le, 0x30, 0x78);
-                var is_0X2 = _kashi_tab_pfx2(buf, ls, le, 0x30, 0x58);
-                if (is_0x2 + is_0X2 == 0) { return KASHI_EFORMAT; }
-                if (_kashi_tab_hex(buf, ls + 2, le, &pair) == 0) {
-                    return KASHI_EFORMAT;
-                }
-                var glyph = load64(&pair + 0);
-                var q = load64(&pair + 8);
-                q = _kashi_tab_ws(buf, q, le);
-                var more = 1;
-                while (more == 1) {
-                    if (q >= le) { more = 0; }
-                    if (more == 1) {
-                        var cc = load8(buf + q);
-                        if (cc == 0x23) { more = 0; }
-                        if (more == 1) {
-                            if (_kashi_tab_pfx2(buf, q, le, 0x55, 0x2B) == 0) {
-                                return KASHI_EFORMAT;
-                            }
-                            if (_kashi_tab_hex(buf, q + 2, le, &pair) == 0) {
-                                return KASHI_EFORMAT;
-                            }
-                            var cp = load64(&pair + 0);
-                            q = load64(&pair + 8);
-                            if (glyph < count) {
-                                if (w < n) {
-                                    store64(arr + w * 16 + 0, cp);
-                                    store64(arr + w * 16 + 8, glyph);
-                                    w = w + 1;
-                                }
-                            }
-                            q = _kashi_tab_ws(buf, q, le);
-                        }
-                    }
-                }
-            }
-        }
-        p = _kashi_tab_next_line(buf, p, len);
-    }
-
-    w = _kashi_pairs_finish(arr, w);
-
-    # Replace any existing umap + seqs (text format carries no sequences).
-    store64(rec + _KASHI_RT_UMAP, arr);
-    store64(rec + _KASHI_RT_UCOUNT, w);
-    store64(rec + _KASHI_RT_SEQS, 0);
-    store64(rec + _KASHI_RT_SEQCOUNT, 0);
-    store64(rec + _KASHI_RT_SEQDATA, 0);
+    _kashi_rt_set_maps(rec, &maps);
     return KASHI_OK;
 }
 
@@ -1228,28 +1050,10 @@ fn _kashi_attach_text_impl(rec, buf, len) {
 # KASHI_PSF_KIND_PSF1 (LE-u16) or KASHI_PSF_KIND_PSF2 (UTF-8).
 # Replaces any existing umap/seqs. Returns KASHI_OK or `0 - <code>`.
 fn kashi_attach_unicode_table(font_id, buf, len, kind) {
-    if (font_id < KASHI_RT_FONT_BASE) { return 0 - KASHI_EINVAL; }
-    if (buf == 0) { return 0 - KASHI_EINVAL; }
-    if (len < 0) { return 0 - KASHI_EINVAL; }
     if (kind != KASHI_PSF_KIND_PSF1) {
         if (kind != KASHI_PSF_KIND_PSF2) { return 0 - KASHI_EINVAL; }
     }
-    var rec = _kashi_rt_get(font_id);
-    if (rec == 0) { return 0 - KASHI_EINVAL; }
-
-    # 0.8.0 audit F9 (CVE-2015-1803 stale-state-after-parse-error pattern):
-    # a table that yields nothing must not strip the font's existing map.
-    # Since 1.3.0 the new maps are built aside and stored only on success, so
-    # the record is never cleared in between (audit 2026-10-30, L8).
-    var maps[40];
-    var mrc = _kashi_build_maps(buf, len, kind, 0, load64(rec + _KASHI_RT_COUNT), &maps);
-    if (mrc != 0) { return 0 - KASHI_EFORMAT; }
-    store64(rec + _KASHI_RT_SEQS, load64(&maps + 16));
-    store64(rec + _KASHI_RT_SEQCOUNT, load64(&maps + 24));
-    store64(rec + _KASHI_RT_SEQDATA, load64(&maps + 32));
-    store64(rec + _KASHI_RT_UMAP, load64(&maps + 0));
-    store64(rec + _KASHI_RT_UCOUNT, load64(&maps + 8));
-    return KASHI_OK;
+    return _kashi_attach(font_id, buf, len, kind);
 }
 
 # File companion for kashi_attach_unicode_table: a regular file of at most
@@ -1268,14 +1072,7 @@ fn kashi_attach_unicode_table_file(font_id, path, kind) {
 
 # Attach a text-format Unicode table (psfgettable convention).
 fn kashi_attach_unicode_text(font_id, buf, len) {
-    if (font_id < KASHI_RT_FONT_BASE) { return 0 - KASHI_EINVAL; }
-    if (buf == 0) { return 0 - KASHI_EINVAL; }
-    if (len < 0) { return 0 - KASHI_EINVAL; }
-    var rec = _kashi_rt_get(font_id);
-    if (rec == 0) { return 0 - KASHI_EINVAL; }
-    var rc = _kashi_attach_text_impl(rec, buf, len);
-    if (rc == KASHI_OK) { return KASHI_OK; }
-    return 0 - rc;
+    return _kashi_attach(font_id, buf, len, 0);
 }
 
 # File companion for kashi_attach_unicode_text: a regular file of at most
@@ -1290,6 +1087,21 @@ fn kashi_attach_unicode_text_file(font_id, path) {
 }
 
 # --- Raw glyph-INDEX accessors (runtime fonts only) ---
+
+# Byte `byte_idx` of row `row` of glyph `idx` in `rec` (a record, never 0);
+# 0 for any index out of range, the resolver's 0 - 1 included. The four
+# runtime row accessors resolve their record once and end here, so the
+# bounds are written in one place.
+fn _kashi_rt_row_byte(rec, idx, row, byte_idx) {
+    if (idx < 0) { return 0; }
+    if (row < 0) { return 0; }
+    if (byte_idx < 0) { return 0; }
+    if (idx >= load64(rec + _KASHI_RT_COUNT)) { return 0; }
+    if (row >= load64(rec + _KASHI_RT_HEIGHT)) { return 0; }
+    var stride = load64(rec + _KASHI_RT_STRIDE);
+    if (byte_idx >= stride) { return 0; }
+    return load8(load64(rec + _KASHI_RT_DATA) + idx * load64(rec + _KASHI_RT_CHARSIZE) + row * stride + byte_idx);
+}
 
 # Base pointer to runtime-font glyph `idx`'s row bytes (idx in [0,count)).
 # No codepoint mapping — for tooling / enumeration / table-less fonts.
@@ -1313,30 +1125,16 @@ fn kashi_rt_glyph_ptr(font_id, idx) {
 fn kashi_rt_glyph_row(font_id, idx, row) {
     var rec = _kashi_rt_get(font_id);
     if (rec == 0) { return 0; }
-    var height = load64(rec + _KASHI_RT_HEIGHT);
-    if (row < 0) { return 0; }
-    if (row >= height) { return 0; }
-    var base = kashi_rt_glyph_ptr(font_id, idx);
-    if (base == 0) { return 0; }
-    var stride = load64(rec + _KASHI_RT_STRIDE);
-    return load8(base + row * stride);
+    return _kashi_rt_row_byte(rec, idx, row, 0);
 }
 
 # One row byte at column-byte position `byte_idx` for runtime-font glyph
 # `idx`. Multi-byte-aware sibling of kashi_rt_glyph_row. Returns 0 for any
 # out-of-range input (unknown font, bad idx/row/byte_idx). Added in 0.5.0.
 fn kashi_rt_glyph_row_byte(font_id, idx, row, byte_idx) {
-    if (byte_idx < 0) { return 0; }
     var rec = _kashi_rt_get(font_id);
     if (rec == 0) { return 0; }
-    var stride = load64(rec + _KASHI_RT_STRIDE);
-    if (byte_idx >= stride) { return 0; }
-    var height = load64(rec + _KASHI_RT_HEIGHT);
-    if (row < 0) { return 0; }
-    if (row >= height) { return 0; }
-    var base = kashi_rt_glyph_ptr(font_id, idx);
-    if (base == 0) { return 0; }
-    return load8(base + row * stride + byte_idx);
+    return _kashi_rt_row_byte(rec, idx, row, byte_idx);
 }
 
 # --- Unified, CODEPOINT-addressed accessors: built-in (0..2) vs runtime (>=3) ---
@@ -1357,7 +1155,8 @@ fn kashi_font_ptr(font_id, cp) {
     if (rec == 0) { return 0; }
     var idx = _kashi_rt_cp_to_glyph(rec, cp);
     if (idx < 0) { return 0; }
-    return kashi_rt_glyph_ptr(font_id, idx);
+    if (idx >= load64(rec + _KASHI_RT_COUNT)) { return 0; }
+    return load64(rec + _KASHI_RT_DATA) + idx * load64(rec + _KASHI_RT_CHARSIZE);
 }
 
 # One row byte of a glyph for ANY font, addressed by Unicode codepoint
@@ -1372,9 +1171,7 @@ fn kashi_font_row(font_id, cp, row) {
     }
     var rec = _kashi_rt_get(font_id);
     if (rec == 0) { return 0; }
-    var idx = _kashi_rt_cp_to_glyph(rec, cp);
-    if (idx < 0) { return 0; }
-    return kashi_rt_glyph_row(font_id, idx, row);
+    return _kashi_rt_row_byte(rec, _kashi_rt_cp_to_glyph(rec, cp), row, 0);
 }
 
 # Multi-byte-aware row accessor for ANY font, addressed by Unicode
@@ -1388,9 +1185,7 @@ fn kashi_font_row_byte(font_id, cp, row, byte_idx) {
     }
     var rec = _kashi_rt_get(font_id);
     if (rec == 0) { return 0; }
-    var idx = _kashi_rt_cp_to_glyph(rec, cp);
-    if (idx < 0) { return 0; }
-    return kashi_rt_glyph_row_byte(font_id, idx, row, byte_idx);
+    return _kashi_rt_row_byte(rec, _kashi_rt_cp_to_glyph(rec, cp), row, byte_idx);
 }
 
 # Runtime-font metadata (ids >= KASHI_RT_FONT_BASE). Unknown id -> 0.
@@ -1454,8 +1249,8 @@ fn kashi_font_seq_glyph(font_id, cps_ptr, len) {
 # ids are dense `[0, kashi_font_total())`, so enumeration is a plain
 # `for id in 0..total` loop through the existing accessors.
 fn kashi_font_total() {
-    if (_kashi_rt_registry == 0) { return 3; }
-    return 3 + vec_len(_kashi_rt_registry);
+    if (_kashi_rt_registry == 0) { return KASHI_RT_FONT_BASE; }
+    return KASHI_RT_FONT_BASE + vec_len(_kashi_rt_registry);
 }
 
 # --- Active-font knob (M2 registry nicety) ---

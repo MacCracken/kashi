@@ -1,6 +1,6 @@
 # Loading PSF fonts at runtime
 
-> **Last Updated**: 2026-10-29 (1.2.1 — return convention, stride and attach-error corrections, the consumer include; 1.1.0 — built-in addressing note: codepoints map through `kashi_cp437_from_unicode`; 0.7.2 added sidecar Unicode tables)
+> **Last Updated**: 2026-12-23 (1.3.1 — compressed fonts, a table cut off at its start, the text format's limits; 1.2.1 — return convention, stride and attach-error corrections, the consumer include; 1.1.0 — built-in addressing note: codepoints map through `kashi_cp437_from_unicode`; 0.7.2 added sidecar Unicode tables)
 
 The **library face** (`src/lib.cyr`; consumers vendor it as `lib/kashi.cyr` from `dist/kashi.cyr`) can import [PC Screen Font][psf] files
 (PSF1 and PSF2) at runtime and serve their glyphs through the same accessor
@@ -38,6 +38,10 @@ var id2 = kashi_load_psf(buf, len);
 # Or register a raw 8-wide glyph table directly (bytes are copied):
 var id3 = kashi_register_font(8, 16, glyph_bytes, 256);
 ```
+
+Many distributions install these fonts gzip-compressed (`.psf.gz`,
+`.psfu.gz`). kashi reads the raw PSF only, so decompress them first
+(`gunzip`); a compressed file is `0 - KASHI_EFORMAT`.
 
 **Return convention**: success is a `font_id ≥ KASHI_RT_FONT_BASE` (3); failure is a **negative**
 `0 - <code>` (`KASHI_EINVAL` = bad args/unreadable, `KASHI_EFORMAT` =
@@ -132,8 +136,10 @@ the consumer.
 
 If a PSF carries no inline Unicode table (mode `HASTAB` bit clear in
 PSF1, or `HAS_UNICODE` flag clear in PSF2), the loaded font is
-addressable only by raw glyph index. To make it codepoint-addressable,
-attach an externally-supplied table after loading. Two formats:
+addressable only by raw glyph index. The same goes for a file that sets
+the flag but ends exactly where the table would start. To make such a
+font codepoint-addressable, attach an externally-supplied table after
+loading. Two formats:
 
 ### Binary (raw PSF Unicode-table bytes)
 
@@ -177,9 +183,11 @@ var rc2 = kashi_attach_unicode_text_file(id, "/path/to/font.tab");
   reclaims at process exit). No "merge" mode.
 - Out-of-range glyph indices in the text are silently skipped
   (matches the binary path's `if (glyph < count)` guard).
-- The text format does not represent multi-codepoint sequences
-  (ligatures); for those, attach via the binary path with a PSF2 table
-  containing `0xFE` separators.
+- The text attach reads single codepoints only. A line with a
+  comma-joined sequence (`U+0041, U+0300`) or a glyph range (`0x21-0x7e
+  idem`), both of which the kbd tools use, makes the whole attach
+  `0 - KASHI_EFORMAT`. For ligatures attach a binary table
+  ([details](../api/attach.md#text-attach-psfgettable-format)).
 
 ## Limits
 

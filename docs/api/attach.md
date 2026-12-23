@@ -50,9 +50,8 @@ fn kashi_attach_unicode_table(font_id, buf, len, kind);
 ```
 
 Attaches a raw PSF Unicode-table byte stream — the same byte
-format `kashi_psf_uni_token` already walks for inline tables. The
-internal `_kashi_build_umap` and `_kashi_build_useqs` helpers are
-reused with `unioff = 0` (whole buffer is the table).
+format `kashi_psf_uni_token` walks for inline tables, built into maps by
+the same code; the whole buffer is the table.
 
 ```cyrius
 # Load a tableless PSF (mode = 0, no inline Unicode table).
@@ -118,12 +117,17 @@ Rules:
 - Multiple codepoints on a line all map to the same glyph index.
 - Out-of-range glyph indices (≥ font's count) are silently
   skipped (matches the binary path's `if (glyph < count)` guard).
-- The text format does **not** support multi-codepoint sequences
-  (ligatures). For those, use the binary path with a PSF2 table
-  containing `0xFE` separators.
-- No continuation-line support (the rare `psfaddtable` indented-
-  continuation form). Repeat the `0x<idx>` if you need multiple
-  lines for the same glyph.
+- Lines end in LF or CRLF (CRLF since 1.3.1; it used to fail the attach).
+  One CR directly before the LF, or before the end of the text, belongs to
+  the line end. A CR anywhere else is still malformed.
+- Several lines may name the same glyph.
+- **Not read**, though the kbd tools write or take them. A line that uses
+  one makes the whole attach `0 - KASHI_EFORMAT`, and the font keeps the
+  map it had:
+  - multi-codepoint sequences (`U+0041, U+0300`). For ligatures use the
+    binary path, whose tables carry them;
+  - glyph ranges (`0x21-0x7e idem`, `0x00-0x1f U+25e6`), which 35 of the
+    63 `.uni` files kbd ships use.
 
 ```cyrius
 var tab = "0x0041   U+0041 U+0391\n0x0042   U+0042\n";
@@ -154,8 +158,9 @@ kashi_attach_unicode_text_file(id, "/path/to/font.tab");
 | **Source readability** | Opaque bytes | Plain text |
 | **Use when** | Round-tripping inline PSF tables; ligature-bearing fonts | Hand-written mappings; tooling output |
 
-If you have a `.tab` file that was produced by `psfgettable`, use the
-text path. If you've extracted the raw Unicode-table portion from a
+If you have a table that `psfgettable` printed, use the text path, unless
+the font has ligatures: their lines hold comma-joined sequences, which it
+refuses. If you've extracted the raw Unicode-table portion from a
 PSF file (or are generating mappings programmatically and want
 maximum density), use the binary path.
 
@@ -163,6 +168,6 @@ maximum density), use the binary path.
 
 - Function signatures and replace semantics are frozen.
 - The text format is the `psfgettable` convention; future cuts may
-  add continuation-line support or sequence-line support, but
-  existing text files will continue to parse.
+  add its ranges and sequences, but existing text files will continue to
+  parse.
 - `KASHI_TAB_FILE_CAP` (256 KiB) will only ever raise, not lower.

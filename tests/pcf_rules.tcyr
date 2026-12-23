@@ -1,0 +1,374 @@
+# kashi — PCF parser and loader rules. `cyrius test tests/pcf_rules.tcyr` runs
+# it on its own. One builder makes a font that loads; each refusal changes
+# ONE field of it, so it can only come from the check under test. The
+# byte / bit order and padding matrix is tests/pcf_formats.tcyr.
+
+include "src/lib.cyr"
+
+fn p16(b, o, v) {
+    store8(b + o, v & 255);
+    store8(b + o + 1, (v >> 8) & 255);
+    return 0;
+}
+
+fn p32(b, o, v) {
+    p16(b, o, v & 0xFFFF);
+    p16(b, o + 2, (v >> 16) & 0xFFFF);
+    return 0;
+}
+
+# Where the builder put things.
+var pb = 0;       # the font
+var plen = 0;
+var pm = 0;       # METRICS offset
+var pbm = 0;      # BITMAPS offset
+var pe = 0;       # BDF_ENCODINGS offset
+
+# n glyphs of w x h (uncompressed METRICS unless comp), LE, MSB bit, scan 1,
+# glyph pad 8; every glyph shares one bitmap at offset 0; b2 = 0..min(n,256)-1
+# maps to that glyph. nt TOC entries: the three real tables, then nt - 3
+# unknown ones of distinct types.
+fn k_pcf(w, h, n, comp, nt) {
+    var row = ((w + 63) / 64) * 8;
+    var per = 12;
+    var mhdr = 8;
+    if (comp == 1) { per = 5; mhdr = 6; }
+    var cells = n;
+    if (cells > 256) { cells = 256; }
+    pm = 8 + nt * 16;
+    var msz = mhdr + n * per;
+    pbm = pm + msz;
+    var bsz = 8 + n * 4 + 16 + h * row;
+    pe = pbm + bsz;
+    var esz = 14 + cells * 2;
+    plen = pe + esz;
+    pb = alloc(plen);
+    memset(pb, 0, plen);
+    store8(pb, 1); store8(pb + 1, 0x66); store8(pb + 2, 0x63); store8(pb + 3, 0x70);
+    p32(pb, 4, nt);
+    var mf = 0x0B; if (comp == 1) { mf = 0x10B; }
+    p32(pb, 8, 4); p32(pb, 12, mf); p32(pb, 16, msz); p32(pb, 20, pm);
+    p32(pb, 24, 8); p32(pb, 28, 0x0B); p32(pb, 32, bsz); p32(pb, 36, pbm);
+    p32(pb, 40, 0x20); p32(pb, 44, 0x0B); p32(pb, 48, esz); p32(pb, 52, pe);
+    var t = 3;
+    while (t < nt) { p32(pb, 8 + t * 16, 0x1000 + t); t = t + 1; }
+    p32(pb, pm, mf);
+    var g = 0;
+    if (comp == 1) {
+        p16(pb, pm + 4, n);
+        while (g < n) {
+            var c = pm + 6 + g * 5;
+            store8(pb + c, 0x80); store8(pb + c + 1, 0x80 + w); store8(pb + c + 2, 0x80 + w);
+            store8(pb + c + 3, 0x80 + h); store8(pb + c + 4, 0x80);
+            g = g + 1;
+        }
+    }
+    if (comp == 0) {
+        p32(pb, pm + 4, n);
+        while (g < n) {
+            var u = pm + 8 + g * 12;
+            p16(pb, u + 2, w); p16(pb, u + 4, w); p16(pb, u + 6, h);
+            g = g + 1;
+        }
+    }
+    p32(pb, pbm, 0x0B); p32(pb, pbm + 4, n);
+    var d = pbm + 8 + n * 4 + 16;
+    var i = 0;
+    while (i < h * row) { store8(pb + d + i, (i + 1) & 0xFF); i = i + 1; }
+    p32(pb, pe, 0x0B);
+    p16(pb, pe + 6, cells - 1);
+    i = 0;
+    while (i < cells) { p16(pb, pe + 14 + i * 2, i); i = i + 1; }
+    return 0;
+}
+
+fn k_ok(what) {
+    var id = kashi_load_pcf(pb, plen);
+    assert_gte(id, KASHI_RT_FONT_BASE, what);
+    return id;
+}
+
+# Refused by the header parser itself, not only by the loader: since 1.3.1
+# the decoder checks the cell size too, so a load would still fail with the
+# parser's own check gone.
+fn k_no(what) {
+    var hdr[56]; var ctx[144];
+    assert_eq(kashi_pcf_parse_header(pb, plen, &hdr, &ctx), KASHI_PCF_EFORMAT, what);
+    assert_eq(kashi_load_pcf(pb, plen), 0 - KASHI_EFORMAT, what);
+    return 0;
+}
+
+# The caps on a cell come from the file. Until 1.3.1 the width cap was also
+# all that kept a stored row (16 bytes and more past 64 px) inside an 8-byte
+# stack buffer in kashi_pcf_decode_glyph.
+fn t_dims() {
+    test_group("pcf cell size");
+    var comp = 0;
+    while (comp < 2) {
+        k_pcf(32, 32, 2, comp, 3); var id = k_ok("32 x 32 loads");
+        assert_eq(kashi_font_row_byte(id, 1, 31, 3), (31 * 8 + 4) & 0xFF, "its last byte");
+        k_pcf(33, 1, 2, comp, 3); k_no("width 33");
+        k_pcf(65, 1, 2, comp, 3); k_no("width 65 (16-byte rows)");
+        k_pcf(127, 32, 2, comp, 3); k_no("width 127");
+        k_pcf(8, 33, 2, comp, 3); k_no("height 33");
+        k_pcf(0, 8, 2, comp, 3); k_no("width 0");
+        k_pcf(8, 0, 2, comp, 3); k_no("height 0");
+        comp = comp + 1;
+    }
+    k_pcf(1000, 32, 2, 0, 3); k_no("width 1000 (128-byte rows)");
+    k_pcf(1, 1, 2, 0, 3); k_ok("1 x 1 loads");
+    return 0;
+}
+
+# A PCF font carries no sequences, whatever an earlier call left on the
+# stack (tests/api_rules.tcyr has the same for BDF).
+fn k_dirty(depth) {
+    var junk[1024];
+    memset(&junk, 0x55, 1024);
+    if (depth > 0) { return k_dirty(depth - 1); }
+    return load8(&junk + 7);
+}
+
+fn t_no_seqs() {
+    test_group("a PCF font has no sequences");
+    k_pcf(8, 8, 2, 0, 3);
+    k_dirty(4);
+    var rec = _kashi_rt_get(k_ok("pcf loads"));
+    assert_eq(load64(rec + _KASHI_RT_SEQS), 0, "pcf record: no sequence list");
+    assert_eq(load64(rec + _KASHI_RT_SEQCOUNT), 0, "pcf record: sequence count 0");
+    assert_eq(load64(rec + _KASHI_RT_SEQDATA), 0, "pcf record: no sequence data");
+    return 0;
+}
+
+fn t_toc() {
+    test_group("pcf TOC");
+    k_pcf(8, 8, 2, 0, 64); k_ok("64 tables load");
+    k_pcf(8, 8, 2, 0, 65); k_no("65 tables");
+    # All three required tables present AND one listed twice: only the
+    # duplicate check can refuse it.
+    k_pcf(8, 8, 2, 0, 4); k_ok("a fourth table of an unknown type is ignored");
+    p32(pb, 56, 4); p32(pb, 60, 0x0B); p32(pb, 64, 32); p32(pb, 68, pm);
+    k_no("METRICS listed twice");
+    p32(pb, 56, 8); k_no("BITMAPS listed twice");
+    p32(pb, 56, 0x20); k_no("BDF_ENCODINGS listed twice");
+    k_pcf(8, 8, 2, 0, 5); p32(pb, 72, 0x1003); k_no("an unknown type listed twice");
+    var i = 0;
+    while (i < 4) {
+        k_pcf(8, 8, 2, 0, 3);
+        store8(pb + i, load8(pb + i) ^ 1);
+        k_no("one magic byte wrong");
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn t_tables() {
+    test_group("pcf table sizes and formats");
+    k_pcf(8, 8, 2, 0, 3); p32(pb, pm, 0x0A); k_no("METRICS: own format differs from the TOC's");
+    k_pcf(8, 8, 2, 0, 3); p32(pb, pbm, 0x0A); k_no("BITMAPS: own format differs from the TOC's");
+    k_pcf(8, 8, 2, 0, 3); p32(pb, pe, 0x0A); k_no("BDF_ENCODINGS: own format differs from the TOC's");
+    k_pcf(8, 8, 2, 0, 3); p32(pb, 16, 8 + 2 * 12 - 1); k_no("METRICS one byte short");
+    k_pcf(8, 8, 2, 1, 3); p32(pb, 16, 6 + 2 * 5 - 1); k_no("compressed METRICS one byte short");
+    k_pcf(8, 8, 2, 0, 3); p32(pb, 48, 14 + 2 * 2 - 1); k_no("BDF_ENCODINGS one byte short");
+    return 0;
+}
+
+fn t_counts() {
+    test_group("pcf glyph count");
+    k_pcf(1, 1, 65536, 0, 3);
+    p16(pb, pe + 14 + 2 * 2, 0xFFFF);
+    var id = k_ok("65,536 glyphs load");
+    assert_eq(kashi_rt_font_count(id), 65536, "all of them");
+    assert_nonnull(kashi_font_ptr(id, 1), "cell 1 is mapped");
+    assert_eq(kashi_font_ptr(id, 2), 0, "0xFFFF means unmapped, not glyph 65,535");
+    p16(pb, pe + 14 + 3 * 2, 0xFFFE);
+    var hdr[56];
+    var ctx[144];
+    assert_eq(kashi_pcf_parse_header(pb, plen, &hdr, &ctx), KASHI_PCF_OK, "and parse");
+    assert_eq(kashi_pcf_cp_to_idx(pb, &ctx, 2), 0 - 1, "cp_to_idx: 0xFFFF is unmapped");
+    assert_eq(kashi_pcf_cp_to_idx(pb, &ctx, 3), 0xFFFE, "cp_to_idx: 0xFFFE is a glyph");
+    id = k_ok("65,536 glyphs, one named 0xFFFE");
+    assert_eq(kashi_font_ptr(id, 3), kashi_rt_glyph_ptr(id, 0xFFFE), "0xFFFE is a glyph");
+    k_pcf(1, 1, 65537, 0, 3); k_no("65,537 glyphs");
+    return 0;
+}
+
+fn t_args() {
+    test_group("pcf arguments");
+    var hdr[64]; var d[8];
+    var ctx = alloc(144);                    # heap: a redzone follows it under CYRIUS_POISON=1
+    k_pcf(8, 8, 2, 0, 3);
+    assert_eq(kashi_pcf_parse_header(pb, plen, 0, ctx), KASHI_PCF_EINVAL, "null hdr");
+    assert_eq(kashi_pcf_parse_header(pb, plen, &hdr, 0), KASHI_PCF_EINVAL, "null ctx");
+    assert_eq(kashi_pcf_parse_header(pb, 0, &hdr, ctx), KASHI_PCF_EFORMAT, "len 0");
+    memset(&hdr, 0xAA, 64); memset(ctx, 0xAA, 144);
+    assert_eq(kashi_pcf_parse_header(pb, 7, &hdr, ctx), KASHI_PCF_EFORMAT, "len 7");
+    var i = 0; var nz = 0;
+    while (i < 56) { if (load8(&hdr + i) != 0) { nz = nz + 1; } i = i + 1; }
+    assert_eq(nz, 0, "a rejected header is zeroed");
+    assert_eq(load8(&hdr + 56), 0xAA, "and nothing past its 56 bytes is touched");
+    i = 0; nz = 0;
+    while (i < 144) { if (load8(ctx + i) != 0) { nz = nz + 1; } i = i + 1; }
+    assert_eq(nz, 0, "its ctx is zeroed");
+
+    assert_eq(kashi_pcf_parse_header(pb, plen, &hdr, ctx), KASHI_PCF_OK, "the base font parses");
+    assert_eq(load64(&hdr + PCF_PH_DATAOFF), pbm + 8 + 2 * 4 + 16, "DATAOFF is the bitmap data");
+    assert_eq(kashi_pcf_decode_glyph(0, ctx, 0, &d, 8), KASHI_PCF_EINVAL, "decode: null buf");
+    assert_eq(kashi_pcf_decode_glyph(pb, 0, 0, &d, 8), KASHI_PCF_EINVAL, "decode: null ctx");
+    assert_eq(kashi_pcf_decode_glyph(pb, ctx, 0, 0, 8), KASHI_PCF_EINVAL, "decode: null dest");
+    assert_eq(kashi_pcf_decode_glyph(pb, ctx, 0 - 1, &d, 8), KASHI_PCF_EINVAL, "decode: index -1");
+    assert_eq(kashi_pcf_decode_glyph(pb, ctx, 2, &d, 8), KASHI_PCF_EINVAL, "decode: index == count");
+    assert_eq(kashi_pcf_decode_glyph(pb, ctx, 1, &d, 7), KASHI_PCF_EINVAL, "decode: dest one short");
+    assert_eq(kashi_pcf_decode_glyph(pb, ctx, 1, &d, 8), KASHI_PCF_OK, "decode: exact dest");
+
+    assert_eq(kashi_pcf_cp_to_idx(pb, ctx, 1), 1, "cp 1");
+    assert_eq(kashi_pcf_cp_to_idx(0, ctx, 1), 0 - 1, "cp: null buf");
+    assert_eq(kashi_pcf_cp_to_idx(pb, 0, 1), 0 - 1, "cp: null ctx");
+    assert_eq(kashi_pcf_cp_to_idx(pb, ctx, 0x10000), 0 - 1, "cp: 0x10000 is not 0");
+    assert_eq(kashi_pcf_cp_to_idx(pb, ctx, 1 - 0x10000), 0 - 1, "cp: a negative value is not 1");
+    return 0;
+}
+
+# The integer loaders, on bytes whose every position matters.
+fn t_ints() {
+    test_group("pcf integer loaders");
+    var b[8];
+    p32(&b, 0, 0x84838281);
+    assert_eq(_kashi_pcf_load32(&b, 0, 0), 0x84838281, "load32 LE");
+    assert_eq(_kashi_pcf_load32(&b, 0, 1), 0x81828384, "load32 BE");
+    assert_eq(_kashi_pcf_load16(&b, 0, 0), 0x8281, "load16 LE");
+    assert_eq(_kashi_pcf_load16(&b, 0, 1), 0x8182, "load16 BE");
+    p16(&b, 0, 0x8000);
+    assert_eq(_kashi_pcf_loadi16(&b, 0, 0), 0 - 32768, "loadi16 minimum");
+    p16(&b, 0, 0x7FFF);
+    assert_eq(_kashi_pcf_loadi16(&b, 0, 0), 32767, "loadi16 maximum");
+    return 0;
+}
+
+# Decode glyph 0 with one ctx field forged, and the stored row width too
+# unless `row_bytes` is 0. Answers the result code, 900 if the font does not
+# parse, or 901 if anything was written.
+fn k_forged(field, v, row_bytes) {
+    var hdr[56];
+    var ctx[144];
+    var d[24];
+    memset(&d, 0xA5, 24);
+    if (kashi_pcf_parse_header(pb, plen, &hdr, &ctx) != KASHI_PCF_OK) { return 900; }
+    if (row_bytes != 0) { store64(&ctx + PCF_CTX_PCF_ROW_BYTES, row_bytes); }
+    store64(&ctx + field, v);
+    var rc = kashi_pcf_decode_glyph(pb, &ctx, 0, &d, 16);
+    var i = 0;
+    while (i < 24) {
+        if (load8(&d + i) != 0xA5) { return 901; }
+        i = i + 1;
+    }
+    return rc;
+}
+
+# The BDF twin is audit 2026-10-30, B6: only a caller with a damaged ctx can
+# reach this, but it must be refused before anything is written.
+fn t_forged_ctx() {
+    test_group("pcf decode bounds its ctx before using it (audit 2026-12-23, F1)");
+    k_pcf(8, 2, 2, 0, 3);
+    assert_eq(k_forged(PCF_CTX_HEIGHT, 0 - 1, 0), KASHI_PCF_EINVAL, "negative height");
+    assert_eq(k_forged(PCF_CTX_HEIGHT, 0, 0), KASHI_PCF_EINVAL, "zero height");
+    assert_eq(k_forged(PCF_CTX_HEIGHT, 33, 0), KASHI_PCF_EINVAL, "height 33");
+    assert_eq(k_forged(PCF_CTX_WIDTH, 0, 0), KASHI_PCF_EINVAL, "zero width");
+    assert_eq(k_forged(PCF_CTX_WIDTH, 33, 0), KASHI_PCF_EINVAL, "width 33");
+    assert_eq(k_forged(PCF_CTX_WIDTH, 9, 1), KASHI_PCF_EINVAL, "row bytes shorter than the stride");
+    assert_eq(k_forged(PCF_CTX_PCF_ROW_BYTES, 9, 0), KASHI_PCF_EINVAL, "row bytes 9");
+    assert_eq(k_forged(PCF_CTX_BMP_SCAN, 0, 0), KASHI_PCF_EINVAL, "scan unit 0");
+    assert_eq(k_forged(PCF_CTX_BMP_SCAN, 2, 1), KASHI_PCF_EINVAL, "scan unit wider than the row");
+    assert_eq(k_forged(PCF_CTX_BMP_SCAN, 3, 0), KASHI_PCF_EINVAL, "scan unit 3");
+    # Four bytes a row: 0x4000000000000002 rows wrap to 8 bytes, which fit.
+    k_pcf(32, 2, 2, 0, 3);
+    assert_eq(k_forged(PCF_CTX_HEIGHT, 0x4000000000000002, 0), KASHI_PCF_EINVAL, "a height whose byte count wraps");
+    return 0;
+}
+
+# Encodings U+0000..U+FFFF of a 300-glyph font, every cell unmapped: the
+# rectangle any font from U+0020 to U+FFFD declares.
+fn k_wide(n) {
+    k_pcf(8, 2, n, 0, 3);
+    var b = alloc(pe + 14 + 131072);
+    memcpy(b, pb, pe);
+    memset(b + pe, 0xFF, 14 + 131072);
+    pb = b;
+    plen = pe + 14 + 131072;
+    p32(pb, 48, 14 + 131072);
+    p32(pb, pe, 0x0B);
+    p16(pb, pe + 4, 0); p16(pb, pe + 6, 0xFF);
+    p16(pb, pe + 8, 0); p16(pb, pe + 10, 0xFF);
+    return 0;
+}
+
+# Heap kept by a load that must answer `want` (0: any font id), or 0 - 1.
+fn k_cost(want) {
+    var u0 = alloc_used();
+    var id = kashi_load_pcf(pb, plen);
+    var used = alloc_used() - u0;
+    if (want == 0) {
+        if (id < KASHI_RT_FONT_BASE) { return 0 - 1; }
+    }
+    if (want < 0) {
+        if (id != want) { return 0 - 1; }
+    }
+    return used;
+}
+
+fn t_heap_cost() {
+    test_group("pcf heap: a refused font keeps nothing, a map is sized to its cells");
+    k_wide(300);
+    assert_eq(k_cost(0 - KASHI_EFORMAT), 0, "no cell maps a glyph: refused, nothing allocated");
+    p16(pb, pe + 14 + 0x20 * 2, 0);
+    p16(pb, pe + 14 + 0xFFFD * 2, 299);
+    p32(pb, pbm + 8 + 299 * 4, 1);
+    assert_eq(k_cost(0 - KASHI_EFORMAT), 0, "last glyph one byte out: refused, nothing allocated");
+    p32(pb, pbm + 8 + 299 * 4, 0);
+    var used = k_cost(0);
+    assert_gte(used, 300 * 2 + 2 * 16 + 88, "the font loads");
+    assert_lt(used, 4096, "two mapped cells of 65,536 cost two pairs (1.3.0: 1 MiB)");
+    var id = kashi_font_total() - 1;
+    assert_eq(kashi_font_ptr(id, 0xFFFD), kashi_rt_glyph_ptr(id, 299), "U+FFFD draws glyph 299");
+    assert_eq(kashi_font_ptr(id, 0x20), kashi_rt_glyph_ptr(id, 0), "U+0020 draws glyph 0");
+    assert_eq(kashi_font_ptr(id, 0x21), 0, "an empty cell misses");
+    return 0;
+}
+
+# The map is filled by a second walk of the encodings. It stores no more
+# than the first one counted, even if the buffer changed in between.
+fn t_walk_room() {
+    test_group("the encodings walk never stores past the room it was given");
+    k_pcf(8, 8, 5, 0, 3);
+    var hdr[56];
+    var ctx[144];
+    assert_eq(kashi_pcf_parse_header(pb, plen, &hdr, &ctx), KASHI_PCF_OK, "parses");
+    var out = alloc(64);
+    memset(out, 0xAA, 64);
+    assert_eq(_kashi_pcf_enc_walk(pb, &ctx, out, 2), 5, "counts all five");
+    assert_eq(load64(out + 16), 1, "the second pair is stored");
+    assert_eq(load8(out + 32), 0xAA, "the third is not");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    kashi_font_init();
+    t_ints();
+    t_args();
+    t_tables();
+    t_toc();
+    t_dims();
+    t_no_seqs();
+    t_counts();
+    t_forged_ctx();
+    t_heap_cost();
+    t_walk_room();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
+}
+
+var r = main();
+syscall(SYS_EXIT, r);

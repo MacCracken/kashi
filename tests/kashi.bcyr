@@ -230,6 +230,34 @@ fn bench_mk_pcf(buf, count) {
     return e_off + e_size;
 }
 
+# A PSF2 of `count` 8x16 glyphs, glyph g listed as U+0100 + g and as the
+# ligature {U+0100 + g, U+0300}. Returns the length.
+fn bench_mk_seqs(buf, count) {
+    var pos = bench_mk_psf2(buf, count, 16, 0x100, 0) - count * 3;
+    var g = 0;
+    while (g < count) {
+        pos = bench_utf8(buf, pos, 0x100 + g);
+        store8(buf + pos, 0xFE);
+        pos = bench_utf8(buf, pos + 1, 0x100 + g);
+        pos = bench_utf8(buf, pos, 0x300);
+        store8(buf + pos, 0xFF);
+        pos = pos + 1;
+        g = g + 1;
+    }
+    return pos;
+}
+
+# Copy the bench_mk_pcf font at `src` to `dst` with its encodings table (the
+# last one) widened to byte1 0..255 x byte2 0..255. Returns the length.
+fn bench_widen_pcf(src, len, dst) {
+    var e_off = load32(src + 52);
+    memcpy(dst, src, len);
+    memset(dst + len, 0xFF, e_off + 14 + 131072 - len);
+    bench_put32(dst, 48, 14 + 131072);
+    bench_put16(dst, e_off + 10, 255);
+    return e_off + 14 + 131072;
+}
+
 fn main(): i64 {
     alloc_init();
     kashi_font_init();
@@ -257,7 +285,7 @@ fn main(): i64 {
     bench_batch_stop(b2, 1000000);
     bench_report(b2);
 
-    # Whole-font scan (96 glyphs x 16 rows) — a full-screen-repaint proxy.
+    # Whole-font scan (224 glyphs x 16 rows) — a full-screen-repaint proxy.
     var b3 = bench_new("scan_vga_8x16");
     bench_batch_start(b3);
     i = 0;
@@ -418,8 +446,76 @@ fn main(): i64 {
     bench_batch_stop(b14, 500);
     bench_report(b14);
 
+    # --- Drawing and wide maps (1.3.1) ---
+
+    # One glyph drawn from a runtime font, over a 512-codepoint text: resolve
+    # once and load the rows from the pointer...
+    var id = kashi_load_psf(lb, llen);
+    var b15 = bench_new("glyph_draw_ptr_rt");
+    bench_batch_start(b15);
+    i = 0;
+    while (i < 200000) {
+        var gp = kashi_font_ptr(id, 0x100 + ((i * 197) & 511));
+        var y = 0;
+        while (y < 16) {
+            sink = sink + load8(gp + y);
+            y = y + 1;
+        }
+        i = i + 1;
+    }
+    bench_batch_stop(b15, 200000);
+    bench_report(b15);
+
+    # ...against resolving the codepoint again for each of its 16 rows.
+    var b16 = bench_new("glyph_draw_row_rt");
+    bench_batch_start(b16);
+    i = 0;
+    while (i < 50000) {
+        var cp = 0x100 + ((i * 197) & 511);
+        var yy = 0;
+        while (yy < 16) {
+            sink = sink + kashi_font_row(id, cp, yy);
+            yy = yy + 1;
+        }
+        i = i + 1;
+    }
+    bench_batch_stop(b16, 50000);
+    bench_report(b16);
+
+    # A two-codepoint ligature among 512.
+    var sb = alloc(65536);
+    var sid = kashi_load_psf(sb, bench_mk_seqs(sb, 512));
+    if (kashi_rt_font_count(sid) != 512) { return 1; }
+    var q[16];
+    store64(&q + 8, 0x300);
+    var b17 = bench_new("seq_glyph_512");
+    bench_batch_start(b17);
+    i = 0;
+    while (i < 200000) {
+        store64(&q, 0x100 + ((i * 197) & 511));
+        sink = sink + kashi_font_seq_glyph(sid, &q, 2);
+        i = i + 1;
+    }
+    bench_batch_stop(b17, 200000);
+    bench_report(b17);
+
+    # The same 256 glyphs behind an encodings table that spans U+0000..U+FFFF
+    # (what any PCF from U+0020 to U+FFFD declares), nearly all of it empty.
+    var wb = alloc(plen + 131072);
+    var wlen = bench_widen_pcf(pb, plen, wb);
+    if (kashi_load_pcf(wb, wlen) < KASHI_RT_FONT_BASE) { return 1; }
+    var b18 = bench_new("load_pcf_bmp");
+    bench_batch_start(b18);
+    i = 0;
+    while (i < 100) {
+        sink = sink + kashi_load_pcf(wb, wlen);
+        i = i + 1;
+    }
+    bench_batch_stop(b18, 100);
+    bench_report(b18);
+
     return 0;
 }
 
 var r = main();
-syscall(60, r);
+syscall(SYS_EXIT, r);

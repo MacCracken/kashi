@@ -502,7 +502,7 @@ fn test_b3_bdf_extra_rows() {
       0 - KASHI_EFORMAT, "one extra row -> EFORMAT");
     assert_eq(_tp_load1("STARTCHAR A\nENCODING 65\nBBX 8 2 0 0\nBITMAP\nA5\n3C\nZZ\nENDCHAR\n"),
       0 - KASHI_EFORMAT, "junk line after the rows -> EFORMAT");
-    assert_eq(_tp_load1("STARTCHAR A\nENCODING 65\nBBX 8 2 0 0\nBITMAP\nA5\n3C\nCOMMENT x\nENDCHAR\n"),
+    assert_eq(_tp_load1("STARTCHAR A\nENCODING 65\nBBX 8 2 0 0\nBITMAP\nA5\n3C\nSWIDTH 500 0\nENDCHAR\n"),
       0 - KASHI_EFORMAT, "keyword line after the rows -> EFORMAT");
     # A recognised keyword after the rows used to be parsed, not refused: a
     # glyph with no ENCODING before its BITMAP took one from after it.
@@ -1421,7 +1421,10 @@ fn main() {
     test_c1_pre_init_clamp();
     test_cp437_ent_guards();
 
-    return assert_summary();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
 }
 
 var exit_code = main();

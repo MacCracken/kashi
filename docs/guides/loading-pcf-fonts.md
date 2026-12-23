@@ -1,12 +1,12 @@
 # Loading PCF fonts at runtime
 
-> **Last Updated**: 2026-10-29 (1.2.1 — the consumer include; 0.7.1)
+> **Last Updated**: 2026-12-23 (1.3.1 — `.pcf.gz`, what 4 MiB holds, Unifont, the padded last table; 1.2.1 — the consumer include; 0.7.1)
 
 The **library face** (`src/lib.cyr`; consumers vendor it as `lib/kashi.cyr` from `dist/kashi.cyr`) can import [PCF][pcf] files
 (Portable Compiled Format — X11's compiled binary bitmap font). PCF
 is what `bdftopcf` produces and what X servers actually load at
 runtime; many distributions ship bitmap fonts (Terminus, Spleen,
-Tamzen, Cozette, Unifont) as PCF only. The freestanding core
+Tamzen, Cozette) as PCF only. The freestanding core
 (`src/font_data.cyr`) does **not** get this path. Design rationale:
 [ADR 0009](../adr/0009-pcf-import.md).
 
@@ -27,6 +27,10 @@ if (id < 0) {
 # Or from a buffer you already hold (e.g. an embedded asset):
 var id2 = kashi_load_pcf(buf, len);
 ```
+
+**Decompress first.** Distributions usually install PCF fonts as
+`.pcf.gz`. kashi reads the raw PCF only (`gunzip` it); a compressed file is
+`0 - KASHI_EFORMAT`.
 
 **Return convention**: success is a `font_id ≥ KASHI_RT_FONT_BASE`;
 failure is a **negative** `0 - <code>` (`KASHI_EINVAL` for bad args /
@@ -86,7 +90,8 @@ Every glyph's `(left_sb, right_sb, char_width, ascent, descent)`
 must match a single reference (the first glyph's). A mismatch →
 `KASHI_EFORMAT`. This is the PCF analog of the BDF strict-BBX
 policy. Glyph width = `right_sb - left_sb`, glyph height =
-`ascent + descent`.
+`ascent + descent`. A font that mixes 8- and 16-pixel glyphs, as GNU
+Unifont does, is refused.
 
 Per-glyph kerning fonts (display fonts with overhangs) are out of
 scope for 0.7.1; see [ADR 0009](../adr/0009-pcf-import.md) for the
@@ -123,12 +128,19 @@ smaller `glyph_pad` than `scan_unit` are rejected with
 - **Width 1–32, height 1–32** (matching PSF and BDF caps).
 - **Glyph count ≤ 65,536**.
 - **TOC ≤ 64 entries** (real PCFs have 5–10).
+- **Every required table ends inside the file.** A writer that rounds the
+  TOC's size of its *last* table up to 4 bytes, but does not write the
+  padding, produces a file that ends 1 – 3 bytes early. If that table is
+  `PCF_BDF_ENCODINGS`, libXfont2 and FreeType load the font and kashi
+  refuses it. `bdftopcf`'s output is not affected (it ends in a table
+  kashi ignores). Padding the file to a multiple of 4 bytes fixes it.
 
 ### File-size cap
 
 `kashi_load_pcf_file` takes a regular file of at most **4 MiB**
-(`KASHI_PCF_FILE_CAP`). PCF is binary and ~10× denser than BDF —
-4 MiB covers full Unifont. A larger file is rejected (`0 - KASHI_EINVAL`)
+(`KASHI_PCF_FILE_CAP`). PCF is binary and ~10× denser than BDF:
+4 MiB holds about 45,000 glyphs of 16×16 in `bdftopcf`'s default layout.
+A larger file is rejected (`0 - KASHI_EINVAL`)
 — since 1.3.0; until then it was cut at the cap and loaded. A FIFO, tty
 or device path is refused too; see
 [`../api/loading.md`](../api/loading.md#reading-font-files).
@@ -137,7 +149,9 @@ or device path is refused too; see
 
 - **Validation-first**: magic, TOC, table bounds, metric uniformity,
   glyph_count consistency across METRICS and BITMAPS — all checked
-  before any glyph byte is read.
+  before any glyph byte is read. Since 1.3.1 so is every glyph's offset,
+  and that the encodings map something, so a font that cannot load
+  allocates nothing.
 - The parser (`src/font_pcf.cyr`) is heapless and dependency-free
   (`cyrius vet` → "no dependencies").
 - Fuzzed in `tests/kashi.fcyr` (1500 rounds across four pick paths:

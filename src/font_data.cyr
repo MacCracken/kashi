@@ -50,12 +50,13 @@
 # 8N bytes (inside a function it is N bytes). So each glyph buffer
 # declares bytes-used / 8 slots: `var kashi_font16[452]` is 3,616 bytes,
 # exactly the 226 glyphs x 16 rows it holds — no slack past the last cell
-# (1.1.1; until then N was the byte count, reserving 8x). cycc emits
-# module-scope arrays into the file image, so every byte reserved here is
-# a byte of every consumer's binary. See architecture note 001. Each
-# glyph buffer holds the 224 CP437 cells followed directly by the
-# KASHI_EXT_COUNT extension cells — the two ranges are contiguous, so one
-# `(ch - KASHI_GLYPH_FIRST) * size` offset reaches both.
+# (1.1.1; until then N was the byte count, reserving 8x). Every byte
+# reserved here is a byte of every consumer's loaded image; below cyrius
+# 6.7.20 it is a byte of the file too (cycc wrote the zeros out — from
+# 6.7.20 a zero-initialised global costs memory only). See architecture
+# note 001. Each glyph buffer holds the 224 CP437 cells followed directly
+# by the KASHI_EXT_COUNT extension cells — the two ranges are contiguous,
+# so one `(ch - KASHI_GLYPH_FIRST) * size` offset reaches both.
 #
 # Glyph rows are packed top-to-bottom by `kashi_font_init()` from u64 literals
 # that read in scan order: for the 8x16 font, fset16(ch, hi, lo) where
@@ -83,7 +84,7 @@
 # Cyrius grammar.
 enum KashiFontId {
     KASHI_FONT_VGA_8X16 = 0;   # IBM VGA BIOS 8x16
-    KASHI_FONT_CGA_8X8 = 1;    # hand-drawn 8x8 CGA-style
+    KASHI_FONT_CGA_8X8 = 1;    # 8x8 CGA-style (hand-drawn ASCII, IBM CGA high half; ADR 0007)
     KASHI_FONT_VGA_9X16 = 2;   # VGA 9x16 (derived from font16 + VGA col-9 rule; ADR 0006)
 }
 
@@ -97,8 +98,8 @@ enum KashiFontId {
 # kashi_font_first / kashi_font_count report it; the extension block has
 # its own constants (below).
 enum KashiGlyphRange {
-    KASHI_GLYPH_FIRST = 0x20;  # first encoded codepoint (space)
-    KASHI_GLYPH_LAST = 0xFF;   # last encoded codepoint (last CP437 cell)
+    KASHI_GLYPH_FIRST = 0x20;  # first CP437 cell (space)
+    KASHI_GLYPH_LAST = 0xFF;   # last CP437 cell
     KASHI_GLYPH_COUNT = 224;   # 0xFF - 0x20 + 1
 }
 
@@ -140,8 +141,8 @@ var kashi_cp437_n = 0;     # entries filled: 0 before kashi_font_init, then 128 
 # Each buffer holds (224 CP437 + 2 extension) = 226 glyphs. Internal (the
 # `_` prefix): named only so src/test.cyr's "storage" group checks the
 # same N the declarations use. The byte count is not written as `bytes / 8`:
-# an array size takes an expression only from cyrius 6.7.2, and consumers
-# compile this file on their own 6.6.x pins (architecture note 001). A
+# an array size takes an expression only from cyrius 6.7.2, and a plain
+# number builds on every pin a consumer has had (architecture note 001). A
 # cell added past KASHI_EXT_LAST grows each N by (rows x stride) / 8, or
 # its rows land in the next buffer; the "storage" group fails until then.
 enum _KashiFontStore {
@@ -162,8 +163,8 @@ fn kashi_fset16(ch, hi, lo) {
     # ch outside [FIRST, EXT_LAST] would compute a negative or overrun
     # offset and silently corrupt the storage before/after the buffer —
     # since 1.1.1 the buffers carry no slack, so past the end is the next
-    # glyph buffer itself. init runs once, so this guard is free. All
-    # current calls are in-range; this protects any future built-in font
+    # glyph buffer itself. It costs two compares per glyph. All current
+    # calls are in-range; this protects any future built-in font
     # added past the current three. The upper bound is the last EXTENSION
     # cell (1.1.0): the buffer is sized for CP437 + the extension block,
     # nothing past it.
@@ -209,7 +210,7 @@ fn kashi_fset8(ch, val) {
 
 # Write reverse-index entry `slot` from `packed` = codepoint << 8 | cell
 # (0xCCCCLL: the codepoint's four hex digits, then the cell's two) in
-# place: three straight stores, no shifting. Internal — callers use
+# place: three stores to fixed bytes. Internal — callers use
 # kashi_font_init(). Bounded like the fset packers: a slot outside 0..127,
 # a codepoint outside 1..0xFFFF (it must fit the entry's two bytes) or a
 # cell below 0x80 is ignored, never written past the buffer.
@@ -358,7 +359,7 @@ fn kashi_font_init() {
     # --- VGA 8x16 high half (CP437 0x80..0xFF) — added in 0.4.0 (ADR 0004) ---
     # 128 glyphs sourced byte-for-byte from Linux's lib/fonts/font_8x16.c (the
     # same PD IBM VGA BIOS table whose ASCII half lives above). Mechanically
-    # generated; fidelity spot-checked in tests/test.cyr.
+    # generated; fidelity spot-checked in src/test.cyr.
     kashi_fset16(0x80, 0x00003C66C2C0C0C0, 0xC0C2663C18700000);  # CP437 0x80
     kashi_fset16(0x81, 0x0000CC0000CCCCCC, 0xCCCCCC7600000000);  # CP437 0x81
     kashi_fset16(0x82, 0x000C1830007CC6FE, 0xC0C0C67C00000000);  # CP437 0x82
@@ -837,7 +838,7 @@ fn kashi_font_is_ready() {
 
 # --- Metadata accessors (freestanding; pure arithmetic) ---
 
-# Glyph cell width in pixels. Both fonts are 8 px wide. Unknown id -> 0.
+# Glyph cell width in pixels: 8, or 9 for the VGA 9x16. Unknown id -> 0.
 fn kashi_font_width(font_id) {
     if (font_id == KASHI_FONT_VGA_8X16) { return 8; }
     if (font_id == KASHI_FONT_CGA_8X8) { return 8; }
@@ -853,7 +854,7 @@ fn kashi_font_height(font_id) {
     return 0;
 }
 
-# First encoded codepoint (0x20 / space) for any valid font. Unknown -> 0.
+# First CP437 cell (0x20 / space) for any valid font. Unknown -> 0.
 fn kashi_font_first(font_id) {
     if (font_id == KASHI_FONT_VGA_8X16) { return KASHI_GLYPH_FIRST; }
     if (font_id == KASHI_FONT_CGA_8X8) { return KASHI_GLYPH_FIRST; }
@@ -884,8 +885,9 @@ fn kashi_font_stride(font_id) {
 
 # 1 if cell `ch` has a built-in glyph, else 0: the CP437 range
 # [KASHI_GLYPH_FIRST, KASHI_GLYPH_LAST] (0x20..0xFF) or, since 1.1.0, the
-# extension block [KASHI_EXT_FIRST, KASHI_EXT_LAST] (ADR 0011). Every
-# per-glyph accessor gates on this. The two ranges are contiguous
+# extension block [KASHI_EXT_FIRST, KASHI_EXT_LAST] (ADR 0011). The
+# per-glyph accessors below gate on the same two compares, written out: a
+# call costs them more than the check. The two ranges are contiguous
 # (KASHI_EXT_FIRST == KASHI_GLYPH_LAST + 1), so one upper bound covers both.
 # Caller-facing bounds gate so consumers can decide their own fallback for
 # control chars. `ch` is a CELL — for Unicode text use
@@ -903,7 +905,8 @@ fn kashi_glyph_encoded(ch) {
 # afford a wild deref). The extension cells (1.1.0) sit right after 0xFF
 # in each buffer, so the same offset arithmetic reaches them.
 fn kashi_glyph_ptr(font_id, ch) {
-    if (kashi_glyph_encoded(ch) == 0) { return 0; }
+    if (ch < KASHI_GLYPH_FIRST) { return 0; }
+    if (ch > KASHI_EXT_LAST) { return 0; }
     if (font_id == KASHI_FONT_VGA_8X16) {
         return &kashi_font16 + (ch - KASHI_GLYPH_FIRST) * 16;
     }
@@ -922,42 +925,41 @@ fn kashi_glyph_ptr(font_id, ch) {
 # wide-glyph fonts (stride > 1) this returns the LEADING byte (byte_idx 0);
 # use kashi_glyph_row_byte for the other bytes.
 fn kashi_glyph_row(font_id, ch, row) {
-    if (kashi_glyph_encoded(ch) == 0) { return 0; }
-    var h = kashi_font_height(font_id);
-    if (h == 0) { return 0; }
+    if (ch < KASHI_GLYPH_FIRST) { return 0; }
+    if (ch > KASHI_EXT_LAST) { return 0; }
     if (row < 0) { return 0; }
-    if (row >= h) { return 0; }
-    var base = kashi_glyph_ptr(font_id, ch);
-    if (base == 0) { return 0; }
-    # Stride-aware (0.5.1). Inline the stride rather than call
-    # kashi_font_stride() since this accessor is on the per-row render
-    # hot path; the function call adds a few ns. Returns the LEADING
-    # byte of the row for wide fonts (matches the ADR 0005 contract);
-    # multi-byte access via kashi_glyph_row_byte.
-    var stride = 1;
-    if (font_id == KASHI_FONT_VGA_9X16) { stride = 2; }
-    return load8(base + row * stride);
+    if (font_id == KASHI_FONT_VGA_8X16) {
+        if (row > 15) { return 0; }
+        return load8(&kashi_font16 + (ch - KASHI_GLYPH_FIRST) * 16 + row);
+    }
+    if (font_id == KASHI_FONT_CGA_8X8) {
+        if (row > 7) { return 0; }
+        return load8(&kashi_font8 + (ch - KASHI_GLYPH_FIRST) * 8 + row);
+    }
+    if (font_id == KASHI_FONT_VGA_9X16) {
+        if (row > 15) { return 0; }
+        return load8(&kashi_font9_16 + (ch - KASHI_GLYPH_FIRST) * 32 + row * 2);
+    }
+    return 0;
 }
 
 # One row byte at column-byte position `byte_idx` (0 = leftmost 8 px).
-# Multi-byte-aware sibling of kashi_glyph_row: for stride-1 fonts (both
-# built-ins) only byte_idx == 0 is meaningful — anything else returns 0.
+# Multi-byte-aware sibling of kashi_glyph_row: for the stride-1 fonts (the
+# two 8-wide built-ins) only byte_idx == 0 is meaningful — anything else
+# returns 0.
 # Bounds-safe: all out-of-range inputs return 0 (blank). Added in 0.5.0
 # (ADR 0005); enables wide-glyph access uniformly across the freestanding
 # and library-face accessor families.
 fn kashi_glyph_row_byte(font_id, ch, row, byte_idx) {
-    if (byte_idx < 0) { return 0; }
-    var stride = kashi_font_stride(font_id);
-    if (stride == 0) { return 0; }
-    if (byte_idx >= stride) { return 0; }
-    if (kashi_glyph_encoded(ch) == 0) { return 0; }
-    var h = kashi_font_height(font_id);
-    if (h == 0) { return 0; }
+    if (byte_idx == 0) { return kashi_glyph_row(font_id, ch, row); }
+    # Past byte 0 only the 9x16 has data: byte 1, its 9th column.
+    if (byte_idx != 1) { return 0; }
+    if (font_id != KASHI_FONT_VGA_9X16) { return 0; }
+    if (ch < KASHI_GLYPH_FIRST) { return 0; }
+    if (ch > KASHI_EXT_LAST) { return 0; }
     if (row < 0) { return 0; }
-    if (row >= h) { return 0; }
-    var base = kashi_glyph_ptr(font_id, ch);
-    if (base == 0) { return 0; }
-    return load8(base + row * stride + byte_idx);
+    if (row > 15) { return 0; }
+    return load8(&kashi_font9_16 + (ch - KASHI_GLYPH_FIRST) * 32 + row * 2 + 1);
 }
 
 # --- Unicode -> cell (1.1.0, ADR 0011) ---
@@ -1002,12 +1004,14 @@ fn kashi_cp437_from_unicode(cp) {
     var hi = kashi_cp437_n - 1;
     if (hi > 127) { hi = 127; }
     while (lo <= hi) {
-        var mid = (lo + hi) / 2;
+        var mid = (lo + hi) >> 1;
         var e = &kashi_cp437_rev + mid * 8;
         var ecp = (load8(e) << 8) | load8(e + 1);
-        if (ecp == cp) { return load8(e + 2); }
         if (ecp < cp) { lo = mid + 1; }
-        if (ecp > cp) { hi = mid - 1; }
+        else {
+            if (ecp == cp) { return load8(e + 2); }
+            hi = mid - 1;
+        }
     }
     return 0;
 }

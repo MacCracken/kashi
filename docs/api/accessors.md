@@ -46,13 +46,20 @@ Returns `0` for unknown font, unmapped codepoint, or any other
 out-of-range input.
 
 This is the **hot-path resolve** — call once per glyph, then read
-rows directly via `load8(ptr + row * stride + byte_idx)`.
+rows directly via `load8(ptr + row * stride + byte_idx)`. The height and
+stride come from the core for a built-in and from the registry for a
+runtime font; the other face's call answers 0. They don't change, so read
+them once per font.
 
 ```cyrius
+var rows = kashi_font_height(id);
+var stride = kashi_font_stride(id);
+if (id >= KASHI_RT_FONT_BASE) {
+    rows = kashi_rt_font_height(id);
+    stride = kashi_rt_font_stride(id);
+}
 var p = kashi_font_ptr(id, codepoint);
 if (p != 0) {
-    var rows = kashi_rt_font_height(id);
-    var stride = kashi_rt_font_stride(id);   # built-in: kashi_font_stride
     var row = 0;
     while (row < rows) {
         var b = load8(p + row * stride);   # leading byte of the row
@@ -260,16 +267,16 @@ consumer.
 ## Performance notes
 
 See [`docs/benchmarks.md`](../benchmarks.md). At a glance (x86_64,
-1.2.1 on cyrius 6.7.18):
+1.3.1 on cyrius 6.7.24):
 
-- Hot path (one pointer fetch per glyph, then `load8` per row): ~7 ns +
-  ~1 ns/row. The 7 ns is `kashi_glyph_ptr` on a built-in; `kashi_font_ptr`
-  is not benched separately and also pays the codepoint resolve (the
-  Unicode map on a built-in, the registry map on a runtime font).
-- `kashi_font_row` (built-in): ~23 ns/call for ASCII, ~41 ns/call for a
+- Hot path (one pointer fetch per glyph, then `load8` per row): ~37 ns
+  for a whole 8×16 glyph of a runtime font with a 512-entry map, against
+  ~476 ns by sixteen `kashi_font_row` calls. On a built-in,
+  `kashi_glyph_ptr` itself is ~2.5 ns.
+- `kashi_font_row` (built-in): ~7.5 ns/call for ASCII, ~19 ns/call for a
   high-half codepoint (the 1.1.0 mapping).
-- `kashi_font_row` (runtime, no map): ~45 ns/call.
-- `kashi_font_row` (runtime, with codepoint map): ~60 ns/call.
+- `kashi_font_row` (runtime, no map): ~16 ns/call.
+- `kashi_font_row` (runtime, with codepoint map): ~25 ns/call.
 
 The runtime overhead is the registry lookup + codepoint resolve;
 amortize via the hot-path pattern in render loops.

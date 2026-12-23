@@ -12,7 +12,7 @@ and this repo's [`CLAUDE.md`](CLAUDE.md) before making changes.
 3. Build the library: `cyrius build src/lib.cyr build/kashi`
 4. Run tests: `cyrius test` (the unit suite `src/test.cyr`, then every
    integration suite `tests/*.tcyr` — a bare run covers both from cyrius
-   6.6.17; kashi pins 6.7.18), then `cyrius fuzz tests/kashi.fcyr`. CI
+   6.6.17; kashi pins 6.7.24), then `cyrius fuzz tests/kashi.fcyr`. CI
    repeats both under the allocator poison mode (`CYRIUS_POISON=1 cyrius
    test`, `cyrius fuzz --poison tests/kashi.fcyr`); run them before a PR
    that touches a loader
@@ -24,14 +24,23 @@ and this repo's [`CLAUDE.md`](CLAUDE.md) before making changes.
 8. If you changed glyph bytes: rebuild the glyph sheet and update the pin
    (`docs/examples/glyph_sheet.sha256`) deliberately — see the Rules.
 
-The CI workflow runs exactly this set, plus `cyrius fmt --check` and
-`cyrius lint --exit-with-count --strict-deferrals` (any warning or
-untracked deferral fails) on every source file (`src/`, `tests/`,
-`docs/examples/`).
+The CI workflow runs exactly this set, plus:
+- `cyrius fmt --check` and `cyrius lint --exit-with-count
+  --strict-deferrals` (any warning or untracked deferral fails) on every
+  source file (`src/`, `tests/`, `docs/examples/`);
+- each of the four freestanding files built alone with `--no-deps`, because
+  `cyrius vet` sees an `include` but not a call;
+- the library, demo and glyph sheet compiled for aarch64, agnos and Windows,
+  and the suites and fuzz harness run under qemu-aarch64.
+
+A module only the tests use goes in `cyrius.cyml [test].stdlib`, not in
+`[deps].stdlib`. `[deps]` is what the library face calls, and CI fails if it
+differs from `dist/kashi.deps`.
 
 `cyrius.lock` is tracked (1.1.1): it pins the sha256 of every stdlib file
 `cyrius deps` vendors, and `cyrius deps` refuses a file that differs. It
-moves only with the toolchain pin — regenerate it with `cyrius deps` on a
+moves only with the toolchain pin or the `stdlib` lists, and CI refuses a
+stale one (`cyrius deps --locked`). Regenerate it with `cyrius deps` on a
 tree whose `lib/` holds only what `cyrius deps` vendors (a
 `cyrius lib sync --full` snapshot would lock 113 files CI never vendors).
 

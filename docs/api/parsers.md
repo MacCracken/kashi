@@ -8,7 +8,10 @@
 Each parser file is **dependency-free** (`cyrius vet` reports
 "no dependencies"): only the load / store intrinsics + arithmetic (the
 stores write the caller's header / context struct).
-No allocations. Bounds-safe on any input, hostile or otherwise.
+No allocations. Bounds-safe on any font bytes, hostile or otherwise, given
+the true length of the buffer. Two PCF calls take no length and rely on
+the `ctx` instead: pass them the same buffer it was parsed from
+([below](#kashi_pcf_decode_glyphbuf-ctx-glyph_idx-dest-dest_size)).
 
 Most consumers should use the higher-level `kashi_load_*` API in
 [`loading.md`](loading.md). This page is for callers who need
@@ -140,7 +143,8 @@ fn kashi_bdf_parse_header(buf, len, hdr, ctx);
 Validates `STARTFONT` / `FONTBOUNDINGBOX` / `CHARS` (each at most once
 since 1.3.0, and every number must end at a field boundary: audit
 2026-10-30, B4 / B5), skips `STARTPROPERTIES..ENDPROPERTIES` if present,
-locates the first `STARTCHAR`. Fills both structs:
+locates the first `STARTCHAR`. An `ENDFONT` line before it is
+`KASHI_BDF_EFORMAT` (1.3.1). Fills both structs:
 
 - `hdr` (56 bytes): `KIND = 3`, `WIDTH`, `HEIGHT`, declared `COUNT`,
   `CHARSIZE`, `DATAOFF` (offset of first STARTCHAR), `UNIOFF = 0`
@@ -175,11 +179,23 @@ fn kashi_bdf_next_glyph(buf, pos, end, ctx, dest, dest_size, gout);
 
 Cursor: from `pos`, scans to the next `STARTCHAR`, reads `ENCODING`
 + `BBX` (strict-match validated against `ctx`) + `BITMAP` hex rows,
-decodes into `dest`, advances past `ENDCHAR`. After the declared rows only
-`ENDCHAR` may follow; an extra row is `KASHI_BDF_EFORMAT` (1.3.0, B3). A
-`ctx` whose width or height is outside 1..32 (a zeroed ctx from a failed
-parse, or a forged one) is `KASHI_BDF_EINVAL` (1.3.0, B6). Writes the
-result kind, codepoint, and next-position into `gout`:
+decodes into `dest`, advances past `ENDCHAR`.
+
+- **After the declared rows** only `ENDCHAR` may follow, or a blank or
+  `COMMENT` line before it. An extra row or another keyword is
+  `KASHI_BDF_EFORMAT` (1.3.0, B3). 1.3.0 refused `COMMENT` there too; 1.3.1
+  takes it again, as every release before 1.3.0 did.
+- **A `STARTCHAR` or `ENDFONT` line inside a glyph** is
+  `KASHI_BDF_EFORMAT` (1.3.1). Lines are missing there, and the parser used
+  to give the glyph the next one's bitmap.
+- **A `ctx` whose width or height is outside 1..32** (a zeroed ctx from a
+  failed parse, or a forged one) is `KASHI_BDF_EINVAL` (1.3.0, B6).
+- **`dest` holds a glyph only on `KASHI_BDF_OK` with `BG_KIND_OK`.** Rows
+  are decoded into it before the glyph is known to be good, so after a
+  skip or an error its bytes are undefined. Don't keep the previous glyph
+  there.
+
+Writes the result kind, codepoint, and next-position into `gout`:
 
 | Offset | Field | Meaning |
 |---|---|---|
@@ -267,6 +283,14 @@ scan-unit byte swap (if `byte_order != bit_order`) + bit-reverse
 unpadded rows of `ceil(width / 8)` bytes (kashi's standard convention: byte 0 = leftmost 8 px, bit 7
 = leftmost pixel).
 
+- **`ctx` belongs to `buf`.** It holds offsets into the buffer it was
+  parsed from, and this call takes no length to check them against. Pass
+  that same buffer, complete and unchanged; a smaller one is read past its
+  end.
+- **A `ctx` no successful parse can produce** (a dimension or stride out of
+  range) is `KASHI_PCF_EINVAL` (1.3.1). It used to be trusted, and a forged
+  one could write past `dest`.
+
 ```cyrius
 var dest[128];
 var g = 0;
@@ -288,12 +312,13 @@ fn kashi_pcf_cp_to_idx(buf, ctx, cp);   # -> glyph_idx (>= 0) or 0 - 1
 Resolves a codepoint to a glyph index via the BDF_ENCODINGS table.
 Returns the glyph index (`0 ≤ idx < glyph_count`) or `0 - 1` if
 unmapped (out of the encoded range, or the table cell holds the
-sentinel `0xFFFF`).
+sentinel `0xFFFF`). As above, `buf` must be the buffer `ctx` was parsed
+from.
 
 A PCF encodes two bytes per codepoint, so any `cp` above U+FFFF returns
 `0 - 1`. Before 1.2.2 such a `cp` wrapped into the BMP: `0x10041` resolved
 as U+0041
-([issue](../development/issues/2026-10-29-pcf-cp-to-idx-wraps-above-ffff.md)).
+([issue](../development/issues/archived/2026-10-29-pcf-cp-to-idx-wraps-above-ffff.md)).
 
 ```cyrius
 var idx = kashi_pcf_cp_to_idx(buf, &ctx, 0x41);
@@ -314,7 +339,10 @@ if (idx >= 0) {
   (e.g., `KIND = 5` for a hypothetical OTB import). Existing values
   (1, 2, 3, 4) won't be renumbered.
 - Strict-validation behavior (the audit-F* tightenings) is part of
-  the contract: a future cut won't loosen any of the rejections.
+  the contract: a future cut won't loosen any of the rejections. The one
+  exception so far is 1.3.1 taking a `COMMENT` line after a BDF glyph's
+  rows, which undoes a rejection that only 1.3.0 had; a comment carries no
+  data.
 
 ## Heapless guarantee
 

@@ -1,6 +1,6 @@
 # Getting started with kashi
 
-> **Last Updated**: 2026-10-30 (1.3.0 — `tag` lines, the test suites; 1.2.2 — `tag` lines; 1.2.1 — the pin at cyrius 6.7.18, `tag`
+> **Last Updated**: 2026-12-23 (1.3.1 — the pin at cyrius 6.7.24, `[test]` modules, the installer, the suites, `tag` lines; 1.3.0 — `tag` lines, the test suites; 1.2.2 — `tag` lines; 1.2.1 — the pin at cyrius 6.7.18, `tag`
 > lines bumped, the consumer-`path` description matches the stack; 1.2.0 —
 > the 6.7.6 local-`path` rule; 1.1.1 — glyph buffers right-sized, a
 > bare `cyrius test` runs both suites; 1.1.0 — Unicode
@@ -27,12 +27,14 @@ that file is the one the kernel takes.
 
   ```sh
   CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | sed 's/cyrius = "\(.*\)"/\1/')"
-  curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | CYRIUS_VERSION="$CYRIUS_VERSION" sh
+  curl -fsSL "https://github.com/MacCracken/cyrius/releases/download/$CYRIUS_VERSION/install.sh" | CYRIUS_VERSION="$CYRIUS_VERSION" sh
   ```
 
-- Nothing else. kashi has no git-deps; its only dependencies are the eight
-  stdlib leaves in `cyrius.cyml [deps].stdlib`, which `cyrius deps` vendors
-  into the (gitignored) `lib/` directory.
+- Nothing else. kashi has no git-deps. Its only dependencies are stdlib
+  modules, which `cyrius deps` vendors into the (gitignored) `lib/`
+  directory: five that the library face calls (`cyrius.cyml [deps].stdlib`)
+  and three that only the tests, benchmarks and fuzz harness get
+  (`[test].stdlib`).
 
 ## Build, test, verify
 
@@ -42,7 +44,7 @@ cyrius build src/lib.cyr build/kashi     # the library face
 cyrius run   src/main.cyr                # demo: 'A' in both 8-wide built-ins, then '…' and '�', as ASCII art
 cyrius test                              # unit (src/test.cyr) + integration (tests/*.tcyr)
 cyrius vet   src/font_data.cyr           # MUST print "no dependencies" — the freestanding boundary
-cyrius fuzz  tests/kashi.fcyr            # parser fuzz + accessor bounds contract
+cyrius fuzz  tests/kashi.fcyr            # parser fuzz, round-trip oracles, accessor bounds contract
 cyrius bench tests/kashi.bcyr            # hot-path timings (CI runs it with CYRIUS_DCE=1)
 cyrius fmt   src/lib.cyr --check         # per file; CI checks src/, tests/ and docs/examples/
 cyrius lint  src/lib.cyr                 # per file; expected: 0 warnings, 0 untracked deferrals
@@ -51,14 +53,16 @@ cyrius build docs/examples/glyph_sheet.cyr build/glyph_sheet && ./build/glyph_sh
                                          # must equal docs/examples/glyph_sheet.sha256 (CI checks)
 ```
 
-On the pinned cyrius (6.7.18; any pin from 6.6.17) a bare `cyrius test`
-runs every suite. First comes the `[build].test` entry, `src/test.cyr`
-(~460 assertions, including the byte-fidelity pins for the built-in tables
-and the storage-sizing checks). Then comes every `tests/*.tcyr`:
+On the pinned cyrius (6.7.24) a bare `cyrius test` runs every suite. First
+comes the `[test].files` entry, `src/test.cyr` (~470 assertions, including
+the byte-fidelity pins for the built-in tables and the storage-sizing
+checks). Then comes every `tests/*.tcyr`:
 - `tests/kashi.tcyr`, ~145: structural invariants for all three built-ins,
   the Unicode → cell map, file round-trips;
 - since 1.3.0, the hardening suites `maps`, `parsers`, `pcf_formats` and
-  `files`: ~780 more.
+  `files`: ~790 more;
+- since 1.3.1, `psf_rules`, `bdf_rules`, `pcf_rules` and `api_rules`, ~340:
+  what each parser and the registry must refuse, one rule at a time.
 
 Each file must end in an "N passed, 0 failed" summary. `cyrius test
 src/test.cyr` or `cyrius test tests/maps.tcyr` runs one alone. CI also runs
@@ -66,9 +70,11 @@ everything under `CYRIUS_POISON=1`.
 (Below 6.6.17 a bare run skipped the unit suite — kashi's pin was 6.6.6
 through 1.1.0.)
 
-`.github/workflows/ci.yml` runs exactly these — build smoke (library +
-DCE'd demo + the glyph-sheet pin), `cyrius test`, fmt/lint/vet + the dist
-drift gate, bench, fuzz — so a green local run is a green CI run.
+`.github/workflows/ci.yml` runs these — build smoke (library + DCE'd demo +
+the glyph-sheet pin), `cyrius test`, fmt/lint/vet + the dist drift gate,
+bench, fuzz. It adds what [`CONTRIBUTING.md`](../../CONTRIBUTING.md) lists:
+the freestanding files built alone, the other targets compiled, and the
+suites under qemu-aarch64.
 `cyrius deps` checks every vendored file against the tracked `cyrius.lock`
 (since 1.1.1) and refuses one the toolchain's snapshot carries differently.
 
@@ -80,8 +86,8 @@ drift gate, bench, fuzz — so a green local run is a green CI run.
 | `src/font_psf.cyr`, `src/font_bdf.cyr`, `src/font_pcf.cyr` | Library (parsers) | Heapless format parsers — also dependency-free (`load8` + arithmetic), but they serve the library face. |
 | `src/lib.cyr` | **Library face** root (`[build].entry`) | Runtime font registry, `kashi_load_*` / `kashi_register_font` / `kashi_attach_unicode_*`, and the unified `kashi_font_*` accessors. Uses the stdlib (allocation, file I/O). `include`s the core and the parsers — never the reverse. |
 | `src/main.cyr` | demo | Renders `'A'` in the two 8-wide built-ins, then '…' and '�' through `kashi_cp437_from_unicode`. |
-| `src/test.cyr` | tests | Unit suite (`[build].test`). |
-| `tests/kashi.tcyr` / `.bcyr` / `.fcyr` | tests | Integration suite, benchmarks, fuzz harness. |
+| `src/test.cyr` | tests | Unit suite (`[test].files`). |
+| `tests/*.tcyr`, `tests/kashi.bcyr` / `.fcyr` | tests | Integration suites, benchmarks, fuzz harness. |
 | `dist/kashi.cyr`, `dist/kashi.deps` | Library face, bundled | Output of `cyrius distlib` from the `[lib]` module list — the single-file, vendorable form of the library face, plus a sidecar naming the stdlib leaves it needs. Tracked; CI fails if it drifts from `src/`. |
 | `docs/examples/glyph_sheet.cyr` (+ `.sha256`) | example / gate | Renders every built-in glyph (CP437, then the extension cells) as hex. CI pins the output's sha256 — the whole-table fidelity check and the toolchain-bump verification tool. |
 | `docs/api/` | reference | The frozen surface: [`core.md`](../api/core.md) for kernels, [`loading.md`](../api/loading.md) / [`accessors.md`](../api/accessors.md) / [`attach.md`](../api/attach.md) for userland, [`parsers.md`](../api/parsers.md), [`codes.md`](../api/codes.md). |
@@ -91,7 +97,7 @@ drift gate, bench, fuzz — so a green local run is a green CI run.
 
 | You want… | Take | Because |
 |---|---|---|
-| Glyph bytes for a console, splash, or BBS-style art — including in a freestanding kernel | **Freestanding core** (`src/font_data.cyr`) | It is the whole built-in font set with no link cost beyond its own tables (13.7 KB of storage since 1.1.1) and accessors. Every current consumer takes this: the agnos kernel, dhancha, crab, puka, aethersafha, jalwa. |
+| Glyph bytes for a console, splash, or BBS-style art — including in a freestanding kernel | **Freestanding core** (`src/font_data.cyr`) | It is the whole built-in font set with no link cost beyond its own tables (13.7 KB of storage since 1.1.1, memory only from cyrius 6.7.20) and accessors. Every current consumer takes this: the agnos kernel, dhancha, crab, puka, aethersafha, jalwa. |
 | To **load fonts at runtime** (PSF / BDF / PCF / raw tables) or attach Unicode sidecar tables | **Library face** (`dist/kashi.cyr`, or `src/lib.cyr` in-repo) | The loaders, the registry, and the codepoint-addressed accessors live here. |
 
 The library face is a measured cost, not a free upgrade: on dhancha the
@@ -111,7 +117,7 @@ keep commented out):
 ```toml
 [deps.kashi]
 git     = "https://github.com/MacCracken/kashi.git"
-tag     = "1.3.0"
+tag     = "1.3.1"
 path    = "../kashi"                  # optional; on cyrius >= 6.7.6, only under --local
 modules = ["src/font_data.cyr"]       # vendored as lib/kashi_font_data.cyr
 ```
@@ -224,7 +230,7 @@ amendment):
 ```toml
 [deps.kashi]
 git     = "https://github.com/MacCracken/kashi.git"
-tag     = "1.3.0"
+tag     = "1.3.1"
 path    = "../kashi"
 modules = ["dist/kashi.cyr"]          # vendored as lib/kashi.cyr
 ```
@@ -259,7 +265,7 @@ if (id < 0) { return 1; }     # 0 - KASHI_EFORMAT / 0 - KASHI_EINVAL
 
 # Unified accessors work for built-in AND runtime ids, addressed by Unicode
 # codepoint (a built-in maps it through kashi_cp437_from_unicode, 1.1.0):
-var h = kashi_rt_font_height(id);
+var h = kashi_rt_font_height(id);               # a built-in's is kashi_font_height
 var bits = kashi_font_row(id, 0x41, 7);          # one row byte; 0 if out of range
 var ccedil = kashi_font_row(KASHI_FONT_VGA_8X16, 0xE7, 12);   # 'ç' — CP437 cell 0x87
 
@@ -310,8 +316,10 @@ precedents; follow their shape.
    there instead of shipping a table.
 4. **Accessors.** Wire the new id into every metadata accessor —
    `kashi_font_width` / `_height` / `_first` / `_count` / `_stride` — and
-   `kashi_glyph_ptr`. `kashi_glyph_row` inlines the stride on the hot path:
-   extend its `stride` branch if yours is not 1.
+   `kashi_glyph_ptr`. `kashi_glyph_row` is written flat for speed (1.3.1) and
+   carries its own copy of each font's row bound, buffer and stride: add a
+   branch there, and one in `kashi_glyph_row_byte` if your stride is above 1.
+   The fuzz harness's core contract fails if one is missed.
 5. **Fidelity.** Pin the bytes in `src/test.cyr` the way the VGA `'A'` rows
    are pinned — byte-for-byte against the source table. The built-in tables
    are load-bearing; a glyph that drifts from what agnos renders is a bug

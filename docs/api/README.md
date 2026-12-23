@@ -78,7 +78,7 @@ programs (the demo binary does it) — just don't try to call
 ## What's NOT public API
 
 - Internal helpers prefixed with `_kashi_` (e.g.,
-  `_kashi_rt_register`, `_kashi_build_umap`, the various
+  `_kashi_rt_register`, `_kashi_build_maps`, the various
   `_kashi_bdf_*` / `_kashi_pcf_*` / `_kashi_tab_*` primitives).
   These exist for the parser/library implementation and may change.
 - `kashi_fset8` / `kashi_fset16` in `src/font_data.cyr`: these are

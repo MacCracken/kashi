@@ -1732,7 +1732,10 @@ fn main() {
     test_registry_bounds();
     test_l6_registry_grow_oom();
 
-    return assert_summary();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
 }
 
 var exit_code = main();

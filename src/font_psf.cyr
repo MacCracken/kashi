@@ -207,141 +207,61 @@ fn kashi_psf_uni_token(buf, pos, end, kind, out) {
     # 1.3.0 (audit 2026-10-30, P2): a null `out` has nowhere to report to, and
     # a null `buf` is an empty table — neither may be dereferenced.
     if (out == 0) { return 0; }
+    # Report the end of the walk now, so that every early return below does;
+    # only a whole, valid unit overwrites it.
+    store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
     store64(out + KASHI_UT_CP, 0);
-    if (buf == 0) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-        store64(out + KASHI_UT_NEXT, end);
-        return 0;
-    }
-    if (pos < 0) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-        store64(out + KASHI_UT_NEXT, end);
-        return 0;
-    }
-    if (pos >= end) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-        store64(out + KASHI_UT_NEXT, end);
-        return 0;
-    }
+    store64(out + KASHI_UT_NEXT, end);
+    if (buf == 0) { return 0; }
+    if (pos < 0) { return 0; }
+    if (pos >= end) { return 0; }
 
+    var cp = load8(buf + pos);
+    var need = 1;
+    var type = KASHI_TOK_CP;
     if (kind == KASHI_PSF_KIND_PSF1) {
-        if (pos + 2 > end) {
-            store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-            store64(out + KASHI_UT_NEXT, end);
-            return 0;
-        }
-        var u = load8(buf + pos) | (load8(buf + pos + 1) << 8);
-        store64(out + KASHI_UT_NEXT, pos + 2);
-        if (u == 0xFFFF) { store64(out + KASHI_UT_TYPE, KASHI_TOK_TERM); return 0; }
-        if (u == 0xFFFE) { store64(out + KASHI_UT_TYPE, KASHI_TOK_SEQ); return 0; }
-        # 1.3.0 (audit 2026-10-30, P1): a UTF-16 surrogate is not a
-        # codepoint. PSF2's UTF-8 decoder has rejected them since 0.6.0
-        # (audit F2); PSF1's u16 path now matches it.
-        if (u >= 0xD800) {
-            if (u <= 0xDFFF) {
-                store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-                store64(out + KASHI_UT_NEXT, end);
-                return 0;
+        # LE u16.
+        if (pos + 2 > end) { return 0; }
+        need = 2;
+        cp = cp | (load8(buf + pos + 1) << 8);
+        if (cp == 0xFFFE) { type = KASHI_TOK_SEQ; }
+        if (cp == 0xFFFF) { type = KASHI_TOK_TERM; }
+    }
+    else {
+        # UTF-8, or one of the two bytes UTF-8 never uses.
+        if (cp == 0xFE) { type = KASHI_TOK_SEQ; }
+        if (cp == 0xFF) { type = KASHI_TOK_TERM; }
+        if (type == KASHI_TOK_CP && cp >= 0x80) {
+            # The lead byte gives the length, and with it the least codepoint
+            # that needs that many bytes: anything below is overlong and
+            # refused (RFC 3629; ADR 0010).
+            var lead = cp;
+            var least = 0;
+            if ((lead & 0xE0) == 0xC0) { need = 2; cp = lead & 0x1F; least = 0x80; }
+            if ((lead & 0xF0) == 0xE0) { need = 3; cp = lead & 0x0F; least = 0x800; }
+            if ((lead & 0xF8) == 0xF0) { need = 4; cp = lead & 0x07; least = 0x10000; }
+            if (need == 1) { return 0; }           # a continuation byte, or 0xF8..0xFD
+            if (pos + need > end) { return 0; }    # truncated
+            var i = 1;
+            while (i < need) {
+                var cb = load8(buf + pos + i);
+                if ((cb & 0xC0) != 0x80) { return 0; }
+                cp = (cp << 6) | (cb & 0x3F);
+                i = i + 1;
             }
-        }
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_CP);
-        store64(out + KASHI_UT_CP, u);
-        return 0;
-    }
-
-    # PSF2: UTF-8 codepoints, 0xFF terminates a glyph's entry, 0xFE separates
-    # a sequence.
-    var b0 = load8(buf + pos);
-    if (b0 == 0xFF) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_TERM);
-        store64(out + KASHI_UT_NEXT, pos + 1);
-        return 0;
-    }
-    if (b0 == 0xFE) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_SEQ);
-        store64(out + KASHI_UT_NEXT, pos + 1);
-        return 0;
-    }
-    if (b0 < 0x80) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_CP);
-        store64(out + KASHI_UT_CP, b0);
-        store64(out + KASHI_UT_NEXT, pos + 1);
-        return 0;
-    }
-    # Multi-byte lead: pick the length, then fold in continuation bytes.
-    var need = 0;
-    var cp = 0;
-    if ((b0 & 0xE0) == 0xC0) { need = 2; cp = b0 & 0x1F; }
-    if ((b0 & 0xF0) == 0xE0) { need = 3; cp = b0 & 0x0F; }
-    if ((b0 & 0xF8) == 0xF0) { need = 4; cp = b0 & 0x07; }
-    if (need == 0) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_END);   # invalid lead byte
-        store64(out + KASHI_UT_NEXT, end);
-        return 0;
-    }
-    if (pos + need > end) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_END);   # truncated
-        store64(out + KASHI_UT_NEXT, end);
-        return 0;
-    }
-    var i = 1;
-    var bad = 0;
-    while (i < need) {
-        var cb = load8(buf + pos + i);
-        if ((cb & 0xC0) != 0x80) { bad = 1; }
-        cp = (cp << 6) | (cb & 0x3F);
-        i = i + 1;
-    }
-    if (bad != 0) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_END);   # bad continuation
-        store64(out + KASHI_UT_NEXT, end);
-        return 0;
-    }
-    # 0.7.2 (ADR 0010): reject overlong sequences per RFC 3629. A
-    # codepoint must be encoded with the minimum number of bytes — e.g.,
-    # U+0041 is `0x41` (1 byte), never `0xC1 0x81` (overlong 2-byte
-    # form). Overlong encodings are a canonical-filter-bypass vector
-    # historically used in security exploits; rejecting them keeps the
-    # decoder canonical.
-    if (need == 2) {
-        if (cp < 0x80) {
-            store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-            store64(out + KASHI_UT_NEXT, end);
-            return 0;
+            if (cp < least) { return 0; }
         }
     }
-    if (need == 3) {
-        if (cp < 0x800) {
-            store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-            store64(out + KASHI_UT_NEXT, end);
-            return 0;
+    if (type == KASHI_TOK_CP) {
+        # A Unicode scalar: nothing past U+10FFFF, no UTF-16 surrogate, in
+        # either encoding (audits 0.6.0 F2 and 2026-10-30 P1).
+        if (cp > 0x10FFFF) { return 0; }
+        if (cp >= 0xD800) {
+            if (cp <= 0xDFFF) { return 0; }
         }
+        store64(out + KASHI_UT_CP, cp);
     }
-    if (need == 4) {
-        if (cp < 0x10000) {
-            store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-            store64(out + KASHI_UT_NEXT, end);
-            return 0;
-        }
-    }
-    # 0.6.0 audit F2: reject codepoints outside the Unicode range and the
-    # UTF-16 surrogate band — these are invalid UTF-8 by spec. No memory
-    # safety concern (cp is just a u64 map key) but accepting them lets
-    # garbage into the codepoint map. Bound: max U+10FFFF; reject U+D800..DFFF.
-    if (cp > 0x10FFFF) {
-        store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-        store64(out + KASHI_UT_NEXT, end);
-        return 0;
-    }
-    if (cp >= 0xD800) {
-        if (cp <= 0xDFFF) {
-            store64(out + KASHI_UT_TYPE, KASHI_TOK_END);
-            store64(out + KASHI_UT_NEXT, end);
-            return 0;
-        }
-    }
-    store64(out + KASHI_UT_TYPE, KASHI_TOK_CP);
-    store64(out + KASHI_UT_CP, cp);
+    store64(out + KASHI_UT_TYPE, type);
     store64(out + KASHI_UT_NEXT, pos + need);
     return 0;
 }

@@ -18,7 +18,8 @@ moved to the cyrius 6.7 language line, changing no source; 1.2.1 is a
 toolchain bump plus a documentation sweep; 1.2.2 fixed a PCF parser
 lookup that wrapped codepoints above U+FFFF; 1.3.0 is the P(-1) hardening
 pass — bounded load cost, safe file reading, stricter BDF, deterministic
-duplicate codepoints, 1,389 test assertions). The
+duplicate codepoints, 1,389 test assertions; 1.3.1 is a second hardening
+pass over that code, on cyrius 6.7.24, with faster accessors and loads). The
 full surface is documented in [`docs/api/`](docs/api/); stability
 promise is in [`docs/api/README.md`](docs/api/README.md).
 
@@ -35,7 +36,7 @@ kashi exposes **two surfaces** with a hard, file-level boundary
 The freestanding core is the load-bearing piece: a freestanding kernel
 cannot link the Cyrius stdlib, so kashi gives it a pure, single-file
 `include` with no heap, no syscalls, and no sakshi. The agnos kernel
-consumes only that file, at agnos 1.38.0 (integrated 2026-05).
+consumes only that file (integrated at agnos 1.38.0, 2026-05).
 
 Each parser module (`src/font_psf.cyr`, `src/font_bdf.cyr`,
 `src/font_pcf.cyr`) is *also* dependency-free — `cyrius vet` reports
@@ -134,7 +135,7 @@ the matching `include "lib/…"` lines, cyrius 6.6.18's requires block):
 ```toml
 [deps.kashi]
 git     = "https://github.com/MacCracken/kashi.git"
-tag     = "1.3.0"
+tag     = "1.3.1"
 modules = ["dist/kashi.cyr"]
 ```
 
@@ -166,9 +167,11 @@ path    = "../kashi"
 modules = ["src/font_data.cyr"]
 ```
 
-(agnos pins cyrius 6.6.20. From 6.7.6 a path-only entry is refused, so
-this needs `git` + `tag` when agnos moves its pin; see the getting-started
-guide.)
+That block documents the contract. agnos's own `scripts/build.sh` pulls the
+file in, from the sibling checkout or from a clone of its pinned tag. A
+consumer that resolves its deps with `cyrius deps` needs `git` + `tag`
+instead: from cyrius 6.7.6 a path-only entry is refused (see the
+getting-started guide).
 
 Only `src/font_data.cyr` is `include`d — the entire library face
 (parsers, allocations, file I/O) is invisible to the kernel link.
@@ -182,7 +185,7 @@ cyrius deps                                # resolve stdlib deps
 cyrius build src/lib.cyr build/kashi       # build the library
 cyrius run   src/main.cyr                  # demo: 'A' in both 8-wide built-ins, then '…' and '�'
 cyrius test                                # unit (src/test.cyr) + integration (tests/*.tcyr)
-cyrius fuzz  tests/kashi.fcyr              # parser fuzz + the accessor bounds contract
+cyrius fuzz  tests/kashi.fcyr              # parser fuzz, round-trip oracles, the accessor bounds contract
 cyrius bench tests/kashi.bcyr              # accessor benchmarks
 cyrius vet   src/font_data.cyr             # proves freestanding core has zero deps
 cyrius distlib                             # regenerate dist/kashi.cyr (tracked; CI fails on drift)
@@ -203,10 +206,10 @@ land unnoticed. See [`docs/guides/getting-started.md`](docs/guides/getting-start
   started, loading [PSF](docs/guides/loading-psf-fonts.md),
   [BDF](docs/guides/loading-bdf-fonts.md),
   [PCF](docs/guides/loading-pcf-fonts.md).
-- [`docs/adr/`](docs/adr/) — 11 architecture decisions, *why* each
+- [`docs/adr/`](docs/adr/) — 12 architecture decisions, *why* each
   major choice (the freestanding split, codepoint addressing,
   wide-glyph rows, BDF / PCF / PSF u-variant scope, the Unicode → CP437
-  map and the extension glyphs).
+  map and the extension glyphs, how maps are built and files read).
 - [`docs/architecture/`](docs/architecture/) — non-obvious invariants
   (module-scope `var X[N]` is N u64 slots: the glyph buffers are
   byte-addressed and sized bytes ÷ 8).
@@ -215,9 +218,8 @@ land unnoticed. See [`docs/guides/getting-started.md`](docs/guides/getting-start
   verification tool).
 - [`docs/benchmarks.md`](docs/benchmarks.md) — hot-path numbers and
   the version-over-version trend.
-- [`docs/audit/`](docs/audit/) — three security audits
-  (2026-05-27, 2026-05-28 P(-1), 2026-05-28-audit-0.8.0 — the 0.8.0
-  CVE-research-driven pass).
+- [`docs/audit/`](docs/audit/) — five security audits, the latest
+  2026-12-23 (1.3.1); summaries in [`SECURITY.md`](SECURITY.md).
 - [`docs/development/state.md`](docs/development/state.md) — live
   state snapshot.
 - [`CHANGELOG.md`](CHANGELOG.md) — full release history.

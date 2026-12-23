@@ -85,6 +85,7 @@ CYRIUS_POISON=1 cyrius test              # the same under the allocator poison m
 cyrius fuzz  tests/kashi.fcyr            # accessor contracts, parser fuzz, round-trip answer oracles
 cyrius fuzz  --poison tests/kashi.fcyr   # the fuzz harness under poison (CI runs it)
 cyrius vet   src/font_data.cyr           # confirm freestanding core has 0 deps
+cyrius build --no-deps src/font_data.cyr build/core   # ...and calls nothing outside itself: no "undefined function" (vet reads includes only)
 cyrius distlib                           # regenerate the tracked dist/kashi.cyr bundle
 ```
 
@@ -92,7 +93,8 @@ cyrius distlib                           # regenerate the tracked dist/kashi.cyr
 
 - **Correctness over cleverness** — if it's wrong, the bugs own you.
 - **The freestanding boundary is sacred** — `src/font_data.cyr` never gains
-  a dependency. Verify with `cyrius vet`.
+  a dependency. Verify with `cyrius vet` (includes) and a `--no-deps` build
+  (calls).
 - **Glyph bytes are load-bearing** — the built-in tables stay byte-for-byte
   identical to what agnos renders; fidelity is asserted in `src/test.cyr`
   and the whole-table sha256 pin `docs/examples/glyph_sheet.sha256` (CI
@@ -168,7 +170,7 @@ cyrius distlib                           # regenerate the tracked dist/kashi.cyr
 - [`docs/examples/`](docs/examples/) — Runnable examples.
 - [`docs/development/state.md`](docs/development/state.md) — Live state snapshot.
 - [`docs/development/roadmap.md`](docs/development/roadmap.md) — Forward-facing milestones (1.x), non-goals, and the cyrius pin-move procedure.
-- [`docs/development/issues/`](docs/development/issues/) — Issues filed against kashi, with their resolutions.
+- [`docs/development/issues/`](docs/development/issues/) — Open issues filed against kashi; a resolved one moves to `archived/`.
 - [`docs/audit/`](docs/audit/) — Security audit records, one per P(-1) pass.
 - [`docs/benchmarks.md`](docs/benchmarks.md) — Benchmark record; [`docs/benchmarks/history.csv`](docs/benchmarks/history.csv) is the source of truth.
 - [`docs/doc-health.md`](docs/doc-health.md) — Whole-tree doc-currency ledger.

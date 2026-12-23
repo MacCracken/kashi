@@ -80,9 +80,8 @@ reset and refilled), so a reader racing a *re*-init never sees a wrong
 value. The *first* call must finish before another CPU reads — kashi
 has no synchronisation of its own.
 
-**Cost**: ~21 µs per call warm (1.2.1, cyrius 6.7.18; the process's
-first call costs ~30 – 38 µs, cold caches; 1.1.0: +1.2 µs over 1.0.10 for the extension
-glyphs and the index fill; `font_init` in
+**Cost**: ~15 µs per call warm (1.3.1, cyrius 6.7.24), and more for the
+process's first call, with cold caches (`font_init` in
 [`docs/benchmarks.md`](../benchmarks.md)). It is boot work: a consumer
 that calls it on every draw pays that per draw — check
 `kashi_font_is_ready()` first instead.
@@ -152,10 +151,10 @@ while (row < kashi_font_height(KASHI_FONT_VGA_8X16)) {
 }
 ```
 
-**Performance**: ~18 ns/call (see
+**Performance**: ~4 ns/call (1.3.1 on cyrius 6.7.24; see
 [`docs/benchmarks.md`](../benchmarks.md)). For a hot render path,
-prefer the `kashi_glyph_ptr` + `load8` pattern (~7 ns per glyph +
-~1 ns per row).
+prefer the `kashi_glyph_ptr` + `load8` pattern (~2.5 ns per glyph, then
+one load per row).
 
 ### `kashi_glyph_row_byte(font_id, ch, row, byte_idx)`
 
@@ -205,8 +204,8 @@ if (p != 0) {
 ```
 
 **This is the hot-path pattern**: one `kashi_glyph_ptr` call per
-glyph, then direct `load8` reads per row. ~7 ns + ~1 ns/row vs
-~18 ns/call through `kashi_glyph_row`.
+glyph, then direct `load8` reads per row. ~2.5 ns once, plus one load per
+row, against ~4 ns per row through `kashi_glyph_row`.
 
 ### `kashi_glyph_encoded(ch)`
 
@@ -267,10 +266,9 @@ var p = kashi_glyph_ptr(KASHI_FONT_VGA_8X16, cell);           # resolve once per
 var ell = kashi_cp437_from_unicode(0x2026);
 ```
 
-**Performance**: ~4 ns for ASCII; a high-half codepoint costs
-~9 – 33 ns by how deep the binary search goes (1 – 8 probes over the
-128-entry index; the bench's ~25 ns is one 6-probe hit, and a miss inside
-U+00A0..U+25A0 costs ~31 – 35 ns) — see
+**Performance**: ~3 ns for ASCII. A high-half codepoint costs more by
+how deep the binary search goes: 1 – 8 probes over the 128-entry index,
+~15 ns for the bench's 6-probe hit (1.3.1 on cyrius 6.7.24) — see
 [`docs/benchmarks.md`](../benchmarks.md). Once per glyph, not per row.
 The search is bounded by the index's 128 slots whatever the count global
 holds (1.3.0, audit 2026-10-30 C1).

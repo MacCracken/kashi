@@ -7,34 +7,189 @@ surface was moving; **as of 1.0.0 the public API is frozen** (see
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-23 — cyrius 6.7.24, and a second hardening pass
+
+Patch. Three things: the pin moves to cyrius 6.7.24, the manifest keeps the
+stdlib modules only the tests need apart from the library's, and a P(-1) pass
+audits what 1.3.0 rewrote
+([`docs/audit/2026-12-23-audit.md`](docs/audit/2026-12-23-audit.md)).
+- **The audit.** 57 findings, each reproduced by a second agent: 1 high (a CI
+  step), 3 medium, the rest low or info. Nothing is exploitable for code
+  execution. 1.3.0 itself had brought in the worst one in the library: a
+  256 KiB font that stalled a load for ~1.4 s.
+- **Compatibility.** No public symbol or signature changed, and no glyph
+  byte: the glyph sheet still hashes to `5544d63f…`. A few malformed inputs
+  get a different answer (see *Changed*).
+- **Faster.** Drawing takes 52 – 80 % less time per call and loading a
+  font 45 – 82 % less, about half of it from the 6.7.24 compiler. The
+  library is a third smaller.
+- **Tests.** 1,389 → **1,785** assertions, in ten files.
+
+### Security
+
+- **A crafted PSF or Unicode table took ~1.4 s to load (P1, medium; new in
+  1.3.0).**
+  - **The bug.** 1.3.0 heapsorted the ligature sequences. That bounds the
+    number of comparisons, but comparing two sequences costs the length they
+    share. A few very long ones made the sort quadratic, inside the 256 KiB
+    cap.
+  - **The fix.** A merge sort, whose every pass costs at most the size of the
+    table. The same file loads in ~12 ms, and a test bounds it against the
+    same table with short sequences.
+- **A BDF could make a load keep 4.4 bytes of heap per byte of input (B3).**
+  The heap never frees, and a failed load kept it too. 1.3.0's bound on the
+  glyph store left out the bitmap rows that every glyph must spell out. Now
+  the store and the map together stay under half the input's size:
+
+  | Failing input | Heap kept, 1.3.0 | 1.3.1 |
+  |---|---|---|
+  | 100,000 bytes | 436,176 B | 42,912 B |
+  | 2,163,000 bytes | 9,437,184 B | 927,072 B |
+- **A PCF that could not load kept up to 8.4 MiB per try (F4).** What can
+  still be wrong with it is now checked before the first allocation. Through
+  `kashi_load_pcf_file` the file's own bytes are still kept.
+- **A forged PCF ctx could make `kashi_pcf_decode_glyph` write past `dest` or
+  its stack buffer (F1).** Every field is bounded first, as
+  `kashi_bdf_next_glyph` does since 1.3.0. No font file can reach this.
+
+### Fixed
+
+- **A BDF that had lost lines loaded with the wrong bitmaps (B2).** A
+  `STARTCHAR` or `ENDFONT` inside an open glyph was skipped, so one glyph's
+  codepoint drew the next glyph. Both are malformed now, and so is an
+  `ENDFONT` before the first glyph.
+- **A BDF with a `COMMENT` after a glyph's rows loads again (B1).** 1.3.0
+  refused it; every release before that took it.
+- **Text tables with CRLF line ends load (P2).** `kashi_attach_unicode_text`
+  and its `_file` variant refused them.
+- **agnos, Windows and macOS: a missing or over-cap path cost the full cap
+  (L1).** Each `*_file` call kept 256 KiB or 4 MiB for good before it had
+  opened anything. 1.3.0 had fixed that on Linux only. Those targets now
+  ask the open file for its size before they allocate.
+- **cyrius's bytecode target: every `*_file` call failed (L3).** The Linux
+  reader was chosen by excluding the other targets, and is now chosen by
+  name.
+- **PCF maps were sized to the encoded rectangle (F3).** Any font from U+0020
+  to U+FFFD kept a 1 MiB map. A 1,356-glyph one now keeps 43,480 B, not
+  1,070,360.
+- **`kashi_font_total` used a literal 3** where every other place uses
+  `KASHI_RT_FONT_BASE` (C6).
+
+### Changed
+
+- **Toolchain: cyrius 6.7.18 → 6.7.24.** `lib/` is re-vendored and
+  `cyrius.lock` re-locked: 26 files, two of them new (`alloc_scope`, `mmap`).
+  Every 6.7.19 – 6.7.24 consumer note was screened against kashi's sources: no
+  source change was needed, and none of kashi's names collides with the
+  stdlib's.
+- **`cyrius.cyml`: test-only stdlib modules are separate.**
+  - `[deps].stdlib` is the five modules the library face calls: `string`,
+    `io`, `vec`, `alloc`, `syscalls`.
+  - `[test].stdlib` is the three that only tests, benchmarks and the fuzz
+    harness call: `assert`, `bench`, `fmt`. A build, a run or the published
+    bundle never sees them. CI fails if `[deps]` and `dist/kashi.deps`
+    differ.
+- **Behaviour on malformed input**, in one place:
+
+  | Input | 1.3.0 | 1.3.1 |
+  |---|---|---|
+  | BDF: `STARTCHAR` / `ENDFONT` inside a glyph, `ENDFONT` before the first | loads, wrong | `KASHI_EFORMAT` |
+  | BDF: `COMMENT` between a glyph's last row and `ENDCHAR` | `KASHI_EFORMAT` | loads |
+  | Text table: CR before a line end | `KASHI_EFORMAT` | loads |
+  | PCF ctx no parse can produce, in `kashi_pcf_decode_glyph` | undefined | `KASHI_PCF_EINVAL` |
+- **The bundle still builds on every toolchain 1.3.0's did.** A scratch
+  consumer that uses every loader builds on cyrius 6.6.3 – 6.6.6, 6.7.18 and
+  6.7.24 for Linux x86_64, aarch64, agnos and Windows. It gives the same
+  results on Linux, under qemu-aarch64 and under wine.
+  - **Exception:** on Windows the library face needs cyrius ≥ 6.6.5. The
+    6.6.3 and 6.6.4 compilers miscompile it there. 1.3.0 already crashed on
+    a text attach; 1.3.1 also refuses valid BDF fonts. No consumer pins
+    those versions.
+- **Less code, same behaviour.** The accessors, the map builders, the table
+  walks and the three parsers were rewritten where the audit found
+  duplication: `src/` without its tests is 4,423 → 3,912 lines. Each rewrite
+  was compared with 1.3.0 over millions of inputs.
+
+### Bench (nine interleaved rounds, medians, `CYRIUS_DCE=1`)
+
+| Benchmark | 1.3.0 (6.7.18) | 1.3.0 on 6.7.24 | 1.3.1 (6.7.24) | toolchain alone | kashi alone | both | iters |
+|---|---|---|---|---|---|---|---|
+| `glyph_row` | 18.1 ns | 10.0 ns | **3.7 ns** | −45 % | −63 % | **−80 %** | 1,000,000 |
+| `glyph_ptr` | 7.4 ns | 3.5 ns | **2.5 ns** | −53 % | −27 % | **−66 %** | 1,000,000 |
+| `scan_vga_8x16` | 59.0 µs | 34.5 µs | **12.6 µs** | −42 % | −64 % | **−79 %** | 10,000 |
+| `font_row_builtin` | 23.0 ns | 13.0 ns | **7.5 ns** | −43 % | −42 % | **−67 %** | 1,000,000 |
+| `font_row_runtime` | 44.9 ns | 27.3 ns | **16.4 ns** | −39 % | −40 % | **−64 %** | 1,000,000 |
+| `font_row_runtime_cp` | 60.1 ns | 42.5 ns | **25.3 ns** | −29 % | −40 % | **−58 %** | 1,000,000 |
+| `cp437_from_unicode_ascii` | 4.0 ns | 3.1 ns | **3.1 ns** | −23 % | 0 % | **−24 %** | 1,000,000 |
+| `cp437_from_unicode_high` | 25.6 ns | 17.1 ns | **14.6 ns** | −33 % | −14 % | **−43 %** | 1,000,000 |
+| `font_row_builtin_cp` | 41.4 ns | 27.1 ns | **19.0 ns** | −34 % | −30 % | **−54 %** | 1,000,000 |
+| `font_init` | 20.9 µs | 14.2 µs | **15.1 µs** | −32 % | +6 % | **−28 %** | 10,000 |
+| `load_psf2_512` | 63.6 µs | 33.7 µs | **28.9 µs** | −47 % | −14 % | **−55 %** | 500 |
+| `load_psf2_rev_4096` | 1.11 ms | 765 µs | **344 µs** | −31 % | −55 % | **−69 %** | 20 |
+| `load_bdf_256` | 259 µs | 163 µs | **143 µs** | −37 % | −12 % | **−45 %** | 200 |
+| `load_pcf_256` | 42.5 µs | 33.9 µs | **21.2 µs** | −20 % | −38 % | **−50 %** | 500 |
+| `glyph_draw_ptr_rt` | 76.9 ns | 53.7 ns | **37.1 ns** | −30 % | −31 % | **−52 %** | 200,000 |
+| `glyph_draw_row_rt` | 1.14 µs | 847.0 ns | **476.0 ns** | −26 % | −44 % | **−58 %** | 50,000 |
+| `seq_glyph_512` | 112.0 ns | 84.6 ns | **88.5 ns** | −24 % | +5 % | **−21 %** | 200,000 |
+| `load_pcf_bmp` | 1.15 ms | 781 µs | **211 µs** | −32 % | −73 % | **−82 %** | 100 |
+
+- **`seq_glyph_512` and `font_init`** lost 5 % and 6 % to kashi's own changes.
+  The toolchain's gain more than covers both.
+- **Sizes:** the library is 204,088 → 137,184 B (1.3.0's source on 6.7.24:
+  162,496), the DCE demo 56,840 → 33,464 B (33,456).
+- Details: [`docs/benchmarks.md`](docs/benchmarks.md).
+
+### CI and release
+
+- **Actions updated to their latest stable releases and pinned to a commit:**
+  `actions/checkout` v7.0.1 and `softprops/action-gh-release` v3.1.0.
+- **Tokens are read-only,** except in the job that publishes the release.
+- **The fuzz step uses `cyrius fuzz --timeout`** (T11). The hand-written loop
+  could not see `[test]` modules and hid the compiler's message.
+- **The freestanding files are built alone** (T1), with no dependencies.
+  `cyrius vet` reads `include` lines, so a stdlib call used to pass.
+- **New jobs and steps:** all suites, the fuzz harness and the glyph sheet
+  under qemu-aarch64 (T13); the library, demo and glyph sheet compiled for
+  aarch64, agnos and Windows (L6).
+- **Stricter gates:** `cyrius deps --locked` (T2); `[deps]` against the
+  bundle's sidecar (T3); `cyrius distlib --check`; a changelog *heading* for
+  the version, and a release with an empty body fails (T10).
+- **The installer comes from the pinned release,** not from `main`, and a
+  failed download fails the step (T12).
+
+### Tests
+
+- **Four new suites:** `psf_rules` (64 assertions), `bdf_rules` (81),
+  `pcf_rules` (127) and `api_rules` (81). They pin what each parser and
+  the registry must refuse. The audit's 3,098 mutants had left 270 surviving
+  that change behaviour; the rules those broke are covered now.
+- **Three regression tests that could not fail** for the reason they named are
+  fixed in `src/test.cyr` (T5).
+- **The fuzz harness fails if it cannot set up its guard page** (T17).
+- **Benchmarks:** four new rows, for drawing a glyph both ways, a ligature
+  lookup and a sparse PCF.
+
 ### Documentation
 
-- **`docs/doc-health.md` rolled up into tiers.** This was open since 1.1.0.
-  - One row per tier replaces the 46 per-file rows, with per-file notes only
-    where a file needs its own attention.
-  - A new *Refresh triggers* table maps each kind of change (release, pin,
-    API, loader behaviour, new font, audit, tests / CI, consumer pins) to the
-    docs it must touch.
-  - The release-by-release refresh chain is gone; the CHANGELOG and git hold
-    it.
-- **`CLAUDE.md` refreshed.** The five statements the 1.2.1 sweep flagged
-  are fixed:
-  - the library face is `src/lib.cyr` plus the three parser modules and
-    loads PSF, BDF and PCF;
-  - the public API grows additively, where it said "complete and frozen";
-  - the demo draws 'A' in the two 8-wide built-ins, then '…' and '�';
-  - `lib/` holds hash-locked copies, not symlinks;
-  - the roadmap is forward-facing milestones plus the pin procedure.
-
-  Updated for 1.3.0:
-  - the Quick Start runs every suite, the poison runs and the fuzz oracles;
-  - P(-1) step 1 uses strict lint and poison;
-  - step 4 measures each loader's worst-case cost within its caps;
-  - the freestanding core keeps to the oldest consumer pin's syntax;
-  - the Documentation list gains `docs/api/`, `docs/audit/`, the issues
-    directory and the benchmarks.
-- The roadmap's 1.3.x follow-ups drop both items; the aarch64 CI leg
-  remains.
+- **New:** the audit record; an amendment to
+  [ADR 0012](docs/adr/0012-loader-hardening-maps-and-file-reading.md) on the
+  sorts; *Memory and the allocator* in
+  [`loading.md`](docs/api/loading.md#memory-and-the-allocator), which says
+  what `alloc_reset()` and `alloc_push` do to loaded fonts (L2).
+- **Corrected:**
+  - the render loop in `accessors.md` and `benchmarks.md`, which drew nothing
+    for a runtime font (C5);
+  - what the kbd tools read and write (P7);
+  - `.gz` fonts, Unifont and what 4 MiB holds (F9);
+  - when a `dest` or a PCF `ctx` is valid (B7, F8);
+  - that storage is in the file image, which ended with cyrius 6.7.20 (C4).
+- **Both resolved issues moved** to `docs/development/issues/archived/`.
+- **`CLAUDE.md`** gives the `--no-deps` build beside `cyrius vet`, which reads
+  `include` lines only (T1).
+- **Since 1.3.0, before this pass:** `docs/doc-health.md` was rolled up into
+  one row per tier with a *Refresh triggers* table, and `CLAUDE.md`'s stale
+  statements were fixed (the library face's modules, the additive API, the
+  demo, `lib/` as copies, the roadmap).
 
 ## [1.3.0] - 2026-10-30 — the P(-1) hardening pass
 
@@ -247,7 +402,7 @@ comment. No glyph, symbol, signature or offset changed, and no accessor result c
 ### Fixed
 
 - **`kashi_pcf_cp_to_idx` wrapped a codepoint above U+FFFF into the BMP** (present since 0.7.1;
-  [issue](docs/development/issues/2026-10-29-pcf-cp-to-idx-wraps-above-ffff.md)).
+  [issue](docs/development/issues/archived/2026-10-29-pcf-cp-to-idx-wraps-above-ffff.md)).
   - **The bug.** byte1 was `(cp >> 8) & 0xFF`, so `cp` and `cp & 0xFFFF` resolved to the same cell. On a font that
     maps ASCII, `0x10041` returned the glyph for U+0041.
   - **The fix.** It now returns `0 - 1` for any `cp > 0xFFFF`, as `docs/api/parsers.md` always documented. A PCF's
@@ -451,7 +606,7 @@ manifest and the consumer repos, and every finding was verified before it was fi
     `kashi_font_row` / `_ptr` on a PCF font go through the resulting map.
   - The fuzz harness checks only that the index is in range, so it never saw this.
   - Not fixed here, because 1.2.1 changes no source. The issue is filed in
-    `docs/development/issues/2026-10-29-pcf-cp-to-idx-wraps-above-ffff.md`, and `docs/api/parsers.md` carries the
+    `docs/development/issues/archived/2026-10-29-pcf-cp-to-idx-wraps-above-ffff.md`, and `docs/api/parsers.md` carries the
     caveat: pass `cp ≤ 0xFFFF`.
 
 ## [1.2.0] - 2026-10-29 — cyrius 6.7.9
@@ -534,7 +689,7 @@ symbol, signature, offset or accessor result changed.**
 ## [1.1.1] - 2026-10-13 — cyrius 6.6.20, and 88 KB back
 
 Patch. The pin moves cyrius 6.6.6 → 6.6.20, and the one issue filed against 1.1.0 is fixed
-([`docs/development/issues/2026-10-13-font-arrays-declared-u64-for-byte-tables.md`](docs/development/issues/2026-10-13-font-arrays-declared-u64-for-byte-tables.md),
+([`docs/development/issues/archived/2026-10-13-font-arrays-declared-u64-for-byte-tables.md`](docs/development/issues/archived/2026-10-13-font-arrays-declared-u64-for-byte-tables.md),
 filed by agnos). The glyph buffers reserved 8× the bytes they use, and that was **88,576 B of zeros in every
 binary that links the core**. **No glyph, symbol, signature, offset or accessor result changed.**
 - The 678-line glyph sheet still hashes to the 1.1.0 pin `5544d63f…`: on 6.6.6, on 6.6.20, and after the fix.

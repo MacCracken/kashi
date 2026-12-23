@@ -1131,7 +1131,10 @@ fn main() {
     test_bdf_widths();
     test_bdf_wide_rows_malformed();
 
-    return assert_summary();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
 }
 
 var exit_code = main();

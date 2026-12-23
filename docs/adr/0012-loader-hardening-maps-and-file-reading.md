@@ -4,6 +4,10 @@
 **Date**: 2026-10-30
 **Refines**: [ADR 0003](0003-codepoint-addressing-runtime-fonts.md) (the codepoint→glyph map), [ADR 0005](0005-wide-glyph-and-ligatures.md) (sequence lookup), [ADR 0008](0008-bdf-import.md) / [ADR 0009](0009-pcf-import.md) / [ADR 0010](0010-psf-u-variant.md) (the file caps)
 **Found by**: the 1.3.0 P(-1) audit, [`../audit/2026-10-30-audit.md`](../audit/2026-10-30-audit.md) (L1 – L10, L13, L14)
+**Amended**: 2026-12-23 (1.3.1) — how the sorts work, and the other targets'
+reader; see [Amendment](#amendment-2026-12-23-131). The decisions (O(n log n)
+on any input, the highest glyph wins, a table always addresses the font,
+complete records, regular files only) are unchanged.
 
 ## Context
 
@@ -147,3 +151,46 @@ fonts without any table, as ADR 0003 intended.
   non-blocking and fstat-ing the descriptor closes the race.
 - **Raising the caps instead of refusing.** The caps exist to bound memory
   for untrusted input; truncating silently was the bug, not the size.
+
+## Amendment (2026-12-23, 1.3.1)
+
+The [2026-12-23 audit](../audit/2026-12-23-audit.md) found that three of the
+statements above did not hold.
+
+1. **The sequence sort was still quadratic (P1).** Heapsort bounds the
+   *number* of comparisons, but comparing two sequences costs their common
+   length. A table with two ~73,000-codepoint sequences that share a prefix,
+   and thousands of short ones, made heapsort compare the long pair again and
+   again: a 256 KiB PSF took ~1.4 s to load.
+   - **Now:** a bottom-up merge sort. Each comparison places one record and
+     costs at most that record's length, so one pass costs at most the
+     table's codepoints and the whole sort O(table · log n).
+2. **"Most tables arrive in order" is not true of real fonts (P3).** The
+   common kbd fonts list their glyphs in glyph order, with aliases, so they
+   were being heapsorted, and the sort was over half of a load.
+   - **Now:** merge sort for codepoint pairs as well.
+   - **The objection to it above does not apply.** A {codepoint, glyph} pair
+     fits one 64-bit key (`codepoint << 20 | glyph`), so the keys take half
+     of the pair array and the other half is the merge's scratch: no extra
+     allocation. The already-ordered check stays.
+3. **"Cost nothing for a missing path" held on Linux only (L1).** On agnos,
+   Windows and macOS each `*_file` call still allocated its full cap before
+   opening the path.
+   - **Now:** those targets seek to the end of the open file for its size,
+     then read it into a buffer of that size. A missing, empty or over-cap
+     file allocates nothing. A file that reports no size (a pipe, or one
+     under agnos's `/fonts`) still gets a buffer of the full cap, as before.
+   - **Why not the stdlib's `file_read_whole_max`,** which does this in one
+     call: it is absent below cyrius 6.6.7, so the bundle would stop building
+     for agnos and Windows there. Below 6.7.19 it also keeps about twice the
+     file's size. The review of 1.3.1 found both.
+   - **Why not count the bytes and open the path again:** a pipe is empty
+     the second time, and the call would hang.
+   - **The Linux reader is chosen by name**, `CYRIUS_TARGET_LINUX`, not by
+     excluding the others. By exclusion, cyrius's bytecode target got the
+     `fstat` path, which it does not have, and every `*_file` call failed
+     there (L3).
+
+It also moved two costs out of the way of a load that cannot succeed. A PCF
+is checked for unreachable glyphs and an empty map before the first
+allocation (F4), and its map is sized to the cells that map a glyph (F3).

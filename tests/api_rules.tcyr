@@ -1,0 +1,289 @@
+# kashi — library-face API rules: ids, argument checks, text tables, maps.
+# `cyrius test tests/api_rules.tcyr` runs it on its own. The first group needs
+# the FIRST font this process registers, so nothing may load one before it.
+
+include "src/lib.cyr"
+
+fn k_put32(b, o, v) {
+    store8(b + o, v & 255);
+    store8(b + o + 1, (v >> 8) & 255);
+    store8(b + o + 2, (v >> 16) & 255);
+    store8(b + o + 3, (v >> 24) & 255);
+    return 0;
+}
+
+fn k_str(b, p, s) {
+    var n = strlen(s);
+    memcpy(b + p, s, n);
+    return p + n;
+}
+
+# PSF2, 8x2, n glyphs, glyph g rows = {g, 0x80|g}; returns the table offset.
+fn k_psf2(b, n) {
+    var i = 0;
+    while (i < 32) { store8(b + i, 0); i = i + 1; }
+    k_put32(b, 0, 0x864AB572); k_put32(b, 8, 32); k_put32(b, 12, 1);
+    k_put32(b, 16, n); k_put32(b, 20, 2); k_put32(b, 24, 2); k_put32(b, 28, 8);
+    i = 0;
+    while (i < n) { store8(b + 32 + i * 2, i); store8(b + 32 + i * 2 + 1, 0x80 | i); i = i + 1; }
+    return 32 + n * 2;
+}
+
+# The very first runtime font: id == KASHI_RT_FONT_BASE through EVERY entry point.
+fn t_first_runtime_id() {
+    test_group("first runtime id");
+    var b = alloc(256);
+    var p = k_psf2(b, 4);
+    store8(b + p, 0x41);
+    store8(b + p + 1, 0xFE);
+    store8(b + p + 2, 0x42);
+    store8(b + p + 3, 0x43);
+    store8(b + p + 4, 0xFF);
+    store8(b + p + 5, 0xFF); store8(b + p + 6, 0xFF); store8(b + p + 7, 0xFF);
+    var id = kashi_load_psf(b, p + 8);
+    assert_eq(id, KASHI_RT_FONT_BASE, "first load is id KASHI_RT_FONT_BASE");
+    assert_eq(kashi_font_ptr(id, 0x41), kashi_rt_glyph_ptr(id, 0), "font_ptr on the first id");
+    assert_eq(kashi_font_row(id, 0x41, 1), 0x80, "font_row on the first id");
+    assert_eq(kashi_font_row_byte(id, 0x41, 1, 0), 0x80, "font_row_byte on the first id");
+    var q[16]; store64(&q, 0x42); store64(&q + 8, 0x43);
+    assert_eq(kashi_font_seq_glyph(id, &q, 2), 0, "seq_glyph on the first id");
+    assert_eq(kashi_font_seq_glyph(id, &q, 0), 0 - 1, "seq_glyph len 0");
+    assert_eq(kashi_attach_unicode_text(id, "0x2 U+44\n", 9), KASHI_OK, "text attach on the first id");
+    assert_eq(kashi_font_row(id, 0x44, 0), 2, "attached text map in use");
+    store8(b, 0x44); store8(b + 1, 0xFF);
+    assert_eq(kashi_attach_unicode_table(id, b, 2, KASHI_PSF_KIND_PSF2), KASHI_OK, "binary attach on the first id");
+    assert_eq(kashi_font_row(id, 0x44, 1), 0x80, "attached binary map in use");
+    return id;
+}
+
+fn t_register_bounds() {
+    test_group("kashi_register_font geometry bounds");
+    var d = alloc(128);
+    var i = 0;
+    while (i < 128) { store8(d + i, i + 1); i = i + 1; }
+    var id = kashi_register_font(1, 1, d, 1);
+    assert_gte(id, KASHI_RT_FONT_BASE, "1x1 registers");
+    id = kashi_register_font(32, 32, d, 1);
+    assert_gte(id, KASHI_RT_FONT_BASE, "32x32 registers");
+    assert_eq(kashi_font_row_byte(id, 0, 31, 3), 128, "32x32 last byte");
+    assert_eq(kashi_register_font(33, 1, d, 1), 0 - KASHI_EINVAL, "width 33");
+    assert_eq(kashi_register_font(1, 33, d, 1), 0 - KASHI_EINVAL, "height 33");
+    assert_eq(kashi_register_font(0 - 1, 1, d, 1), 0 - KASHI_EINVAL, "width -1");
+    assert_eq(kashi_register_font(8, 0, d, 1), 0 - KASHI_EINVAL, "height 0");
+    assert_eq(kashi_register_font(8, 8, d, 0), 0 - KASHI_EINVAL, "count 0");
+    var before = kashi_font_total();
+    assert_eq(kashi_register_font(8, 8, 0, 1), 0 - KASHI_EINVAL, "null glyph data");
+    assert_eq(kashi_font_total(), before, "a refused registration registers nothing");
+    return 0;
+}
+
+fn t_text_err(id, s, what) {
+    assert_eq(kashi_attach_unicode_text(id, s, strlen(s)), 0 - KASHI_EFORMAT, what);
+    return 0;
+}
+
+fn t_text_syntax(id) {
+    test_group("text table syntax");
+    # Each line is well-formed but for the one byte named.
+    t_text_err(id, "1x1 U+44\n", "1x prefix");
+    t_text_err(id, "0y1 U+44\n", "0y prefix");
+    t_text_err(id, "zz1 U+44\n", "zz prefix");
+    t_text_err(id, "0x1 V+44\n", "V+ prefix");
+    t_text_err(id, "0x1 U-44\n", "U- prefix");
+    t_text_err(id, "0x10000000000000001 U+44\n", "a 17-digit index wraps to 1 without the digit cap");
+    t_text_err(id, "0x1 U+10000000000000044\n", "a 17-digit codepoint wraps to 0x44 without the digit cap");
+    t_text_err(id, "0x U+44\n", "an index without digits is not glyph 0");
+    t_text_err(id, "0x1 U+\n", "a codepoint without digits is not U+0000");
+    t_text_err(id, "0x0000000000001 U+44\n", "a 13-digit index");
+    t_text_err(id, "0x1 U+0000000000044\n", "a 13-digit codepoint");
+    t_text_err(id, "0x9 U+44\n", "only out-of-range glyphs");
+    t_text_err(id, "# nothing\n\n", "no pairs at all");
+    assert_eq(kashi_attach_unicode_text(id, "0X1 U+0045", 10), KASHI_OK, "0X prefix, no final newline");
+    assert_eq(kashi_font_row(id, 0x45, 0), 1, "mapped by it");
+    var s = "0x000000000002 U+000000000046\n";
+    assert_eq(kashi_attach_unicode_text(id, s, strlen(s)), KASHI_OK, "12 digits each");
+    assert_eq(kashi_font_row(id, 0x46, 0), 2, "mapped by them");
+    return 0;
+}
+
+# _kashi_build_maps writes every field of the caller's maps block, which is
+# an uninitialized local in all its callers.
+fn t_maps_block() {
+    test_group("the maps block is written whole");
+    var maps[40];
+    memset(&maps, 0x55, 40);
+    assert_eq(_kashi_build_maps("# none\n", 7, 0, 0, 4, &maps), 0 - 2, "a table that maps nothing");
+    assert_eq(load64(&maps + 0), &_kashi_empty_map, "the empty map, not 0 (identity)");
+    assert_eq(load64(&maps + 8), 0, "no entries");
+    assert_eq(load64(&maps + 16), 0, "no sequence list");
+    assert_eq(load64(&maps + 24), 0, "sequence count 0");
+    assert_eq(load64(&maps + 32), 0, "no sequence data");
+    return 0;
+}
+
+# 12 of kbd's .uni files are CRLF, and psfaddtable reads them: a line ends at
+# its CR (1.3.1). A CR anywhere else is still an error.
+fn t_text_crlf(id) {
+    test_group("text table with CRLF line ends");
+    var s = "# kbd style\r\n\r\n0x1 U+0046\r\n0x2 U+0047 U+0048 # two\r\n0x3 U+0049\r";
+    assert_eq(kashi_attach_unicode_text(id, s, strlen(s)), KASHI_OK, "attaches");
+    assert_eq(kashi_font_row(id, 0x46, 0), 1, "first line");
+    assert_eq(kashi_font_row(id, 0x48, 0), 2, "second line");
+    assert_eq(kashi_font_row(id, 0x49, 0), 3, "last line, no newline");
+    t_text_err(id, "0x1 \rU+44\n", "a CR inside a line");
+    t_text_err(id, "0x1 U+44\r\r\n", "two CRs");
+    return 0;
+}
+
+# Glyph indices use all 16 bits: 1.3.1 sorts a mapping as one packed key.
+fn t_high_glyphs() {
+    test_group("mappings to the highest glyphs");
+    var n = 65536;
+    var d = alloc(n);
+    memset(d, 0, n);
+    store8(d + 0x7FFF, 1);
+    store8(d + 0x8001, 2);
+    store8(d + 0xFFFF, 3);
+    var id = kashi_register_font(8, 1, d, n);
+    # Out of order, so the sort runs; U+0050 twice, for the higher glyph.
+    var s = "0xFFFF U+10FFFF U+0050\n0x8001 U+0041 U+0050\n0x7FFF U+0042\n";
+    assert_eq(kashi_attach_unicode_text(id, s, strlen(s)), KASHI_OK, "attaches");
+    assert_eq(kashi_font_ptr(id, 0x41), kashi_rt_glyph_ptr(id, 0x8001), "glyph 0x8001");
+    assert_eq(kashi_font_row(id, 0x41, 0), 2, "and its row");
+    assert_eq(kashi_font_row(id, 0x42, 0), 1, "glyph 0x7FFF");
+    assert_eq(kashi_font_row(id, 0x10FFFF, 0), 3, "the last codepoint on the last glyph");
+    assert_eq(kashi_font_row(id, 0x50, 0), 3, "listed twice: the highest glyph");
+    return 0;
+}
+
+fn t_attach_args(id) {
+    test_group("attach argument checks");
+    var t[2]; store8(&t, 0x44); store8(&t + 1, 0xFF);
+    assert_eq(kashi_attach_unicode_table(id, &t, 2, 0 - 1), 0 - KASHI_EINVAL, "kind -1");
+    assert_eq(kashi_attach_unicode_table(id, &t, 2, 7), 0 - KASHI_EINVAL, "kind 7");
+    assert_eq(kashi_attach_unicode_table(id, 0, 2, KASHI_PSF_KIND_PSF2), 0 - KASHI_EINVAL, "null table");
+    assert_eq(kashi_attach_unicode_table(id, &t, 0 - 1, KASHI_PSF_KIND_PSF2), 0 - KASHI_EINVAL, "table len -1");
+    assert_eq(kashi_attach_unicode_table(id, &t, 0, KASHI_PSF_KIND_PSF2), 0 - KASHI_EFORMAT, "table len 0");
+    assert_eq(kashi_attach_unicode_text(id, 0, 2), 0 - KASHI_EINVAL, "null text");
+    assert_eq(kashi_attach_unicode_text(id, &t, 0 - 1), 0 - KASHI_EINVAL, "text len -1");
+    assert_eq(kashi_attach_unicode_text(id, &t, 0), 0 - KASHI_EFORMAT, "text len 0");
+    assert_eq(kashi_attach_unicode_text(2, "0x1 U+44\n", 9), 0 - KASHI_EINVAL, "text attach on a built-in");
+    return 0;
+}
+
+fn t_loader_args() {
+    test_group("loader argument checks");
+    var b[8];
+    assert_eq(kashi_load_bdf(&b, 0), 0 - KASHI_EFORMAT, "bdf len 0 is a format error, like an empty file");
+    assert_eq(kashi_load_pcf(&b, 0), 0 - KASHI_EFORMAT, "pcf len 0");
+    assert_eq(kashi_load_bdf(&b, 0 - 1), 0 - KASHI_EINVAL, "bdf len -1");
+    assert_eq(kashi_load_pcf(&b, 0 - 1), 0 - KASHI_EINVAL, "pcf len -1");
+    return 0;
+}
+
+# A table cut inside glyph 1's sequence: the first pass ends with the
+# in-sequence flag set, so a second pass that does not reset it reads
+# glyph 0's plain codepoint as a sequence (and drops the mapping).
+fn t_cut_in_sequence() {
+    test_group("table cut inside a sequence");
+    var b = alloc(256);
+    var p = k_psf2(b, 2);
+    store8(b + p, 0x41);
+    store8(b + p + 1, 0xFE);
+    store8(b + p + 2, 0x61);
+    store8(b + p + 3, 0x62);
+    store8(b + p + 4, 0xFF);
+    store8(b + p + 5, 0x42); store8(b + p + 6, 0xFE); store8(b + p + 7, 0x43);
+    var id = kashi_load_psf(b, p + 8);
+    assert_eq(kashi_font_ptr(id, 0x41), kashi_rt_glyph_ptr(id, 0), "glyph 0's codepoint survives");
+    assert_eq(kashi_font_ptr(id, 0x42), kashi_rt_glyph_ptr(id, 1), "glyph 1's codepoint survives");
+    var q[16]; store64(&q, 0x61); store64(&q + 8, 0x62);
+    assert_eq(kashi_font_seq_glyph(id, &q, 2), 0, "glyph 0's sequence");
+    store64(&q, 0x41);
+    assert_eq(kashi_font_seq_glyph(id, &q, 1), 0 - 1, "a plain codepoint is no sequence");
+    return 0;
+}
+
+# U+0000 mapped last: the de-duplication must stop at the array's end, not
+# compare the last pair with the zeroed bytes after it.
+fn t_cp0() {
+    test_group("only U+0000 mapped");
+    var b = alloc(256);
+    var p = k_psf2(b, 2);
+    store8(b + p, 0xFF); store8(b + p + 1, 0x00); store8(b + p + 2, 0xFF);
+    var id = kashi_load_psf(b, p + 3);
+    assert_nonnull(kashi_font_ptr(id, 0), "U+0000 -> glyph 1");
+    assert_eq(kashi_font_ptr(id, 0), kashi_rt_glyph_ptr(id, 1), "U+0000 is glyph 1");
+    return 0;
+}
+
+# BDF / PCF fonts carry no sequences, whatever a previous load left on the
+# stack: the loaders clear the sequence fields of the maps block.
+fn k_dirty(depth) {
+    var junk[1024];
+    var i = 0;
+    while (i < 1024) { store8(&junk + i, 0x55); i = i + 1; }
+    if (depth > 0) { return k_dirty(depth - 1); }
+    return load8(&junk + 7);
+}
+
+fn t_bdf_no_seqs() {
+    test_group("a BDF font has no sequences");
+    var b = alloc(512);
+    var p = k_str(b, 0, "STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\nCHARS 1\nSTARTCHAR A\n");
+    p = k_str(b, p, "ENCODING 65\nBBX 8 1 0 0\nBITMAP\nF0\nENDCHAR\nENDFONT\n");
+    k_dirty(4);
+    var id = kashi_load_bdf(b, p);
+    assert_gte(id, KASHI_RT_FONT_BASE, "bdf loads");
+    var rec = _kashi_rt_get(id);
+    assert_eq(load64(rec + _KASHI_RT_SEQS), 0, "bdf record: no sequence list");
+    assert_eq(load64(rec + _KASHI_RT_SEQCOUNT), 0, "bdf record: sequence count 0");
+    assert_eq(load64(rec + _KASHI_RT_SEQDATA), 0, "bdf record: no sequence data");
+    return 0;
+}
+
+# The same for a whole load (tests/files.tcyr pins the reader itself).
+fn t_success_closes() {
+    test_group("a successful file load closes its descriptor");
+    var b = alloc(1024);
+    var p = k_psf2(b, 4);
+    xmkdir("build", 0x1ED);    # -EEXIST is fine; a fresh checkout has none
+    var path = test_scratch("build/kashi_api_rules");
+    assert_eq(file_write_all(path, b, p), p, "fixture");
+    var fd0 = file_open(path, 0, 0); file_close(fd0);
+    var i = 0;
+    var ok = 0;
+    while (i < 8) {
+        if (kashi_load_psf_file(path) >= KASHI_RT_FONT_BASE) { ok = ok + 1; }
+        i = i + 1;
+    }
+    assert_eq(ok, 8, "eight loads succeed");
+    var fd1 = file_open(path, 0, 0); file_close(fd1);
+    assert_eq(fd1, fd0, "no descriptor left open by 8 successful loads");
+    xunlink(path);
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    kashi_font_init();
+    var id = t_first_runtime_id();
+    t_register_bounds();
+    t_text_syntax(id);
+    t_text_crlf(id);
+    t_maps_block();
+    t_high_glyphs();
+    t_attach_args(id);
+    t_loader_args();
+    t_cut_in_sequence();
+    t_cp0();
+    t_bdf_no_seqs();
+    t_success_closes();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
+}
+
+var r = main();
+syscall(SYS_EXIT, r);

@@ -1,12 +1,13 @@
 # Loading BDF fonts at runtime
 
-> **Last Updated**: 2026-10-29 (1.2.1 — the consumer include; 0.7.0)
+> **Last Updated**: 2026-12-23 (1.3.1 — comments after the rows, lost lines; 1.2.1 — the consumer include; 0.7.0)
 
 The **library face** (`src/lib.cyr`; consumers vendor it as `lib/kashi.cyr` from `dist/kashi.cyr`) can import [BDF][bdf] (Bitmap
 Distribution Format) source files at runtime alongside the PSF1/PSF2
 path — same runtime registry, same codepoint-addressed accessors. BDF
 is the de-facto X11 source format for bitmap fonts (Terminus, Spleen,
-Tamzen, Cozette, Unifont all ship as BDF first). The freestanding core
+Tamzen, Cozette, Unifont all ship as BDF first; Unifont as a whole mixes
+two widths, which kashi refuses — see *Strict BBX*). The freestanding core
 (`src/font_data.cyr`) does **not** get this path; only the library
 face does. Design rationale: [ADR 0008](../adr/0008-bdf-import.md).
 
@@ -78,13 +79,16 @@ bitmap fonts. Specifically:
   `ENDCHAR`. Order within the block is flexible.
 - Any unrecognized lines inside or outside glyph blocks (`FONT`,
   `SIZE`, `SWIDTH`, `DWIDTH`, `COMMENT`, `FONT_NAME`, …) are skipped.
+  Between a glyph's first `BITMAP` row and its `ENDCHAR` the rules are
+  tighter: see *Strictness*.
 
 ### Strict BBX (uniform geometry)
 
 Every glyph's `BBX w h xoff yoff` must match the font's
 `FONTBOUNDINGBOX w h xoff yoff` exactly. A mismatch → `KASHI_EFORMAT`.
 This covers the console-bitmap corpus (Terminus, Spleen, Tamzen,
-Cozette, Unifont's 8×16 and 16×16 ranges). Display BDFs with variable
+Cozette, and Unifont's 8×16 or 16×16 glyphs split into a font of their
+own). Display BDFs with variable
 per-glyph geometry (italic overhangs, descender outlines) are out of
 scope for 0.7.0; see [ADR 0008](../adr/0008-bdf-import.md) for the
 rationale and the path to lifting the restriction.
@@ -106,17 +110,21 @@ display BDFs. A larger file is rejected (`0 - KASHI_EINVAL`). Until
 device path is refused too; see
 [`../api/loading.md`](../api/loading.md#reading-font-files).
 
-### Strictness (1.3.0)
+### Strictness
 
-The 2026-10-30 audit found BDFs that loaded wrong instead of failing.
-Each of these is now `0 - KASHI_EFORMAT`:
-- **A font without its `ENDFONT` line.** A file cut short used to load
-  the glyphs before the cut.
-- **A line after a glyph's `BITMAP` rows that is not `ENDCHAR`,** such as
-  an extra row.
-- **A number with trailing characters.** `ENCODING 0x41` used to load as
-  U+0000.
-- **A repeated `STARTFONT`, `FONTBOUNDINGBOX` or `CHARS`.**
+Two audits found BDFs that loaded wrong instead of failing. Each of these
+is now `0 - KASHI_EFORMAT`:
+- **A font without its `ENDFONT` line** (1.3.0). A file cut short used to
+  load the glyphs before the cut.
+- **A line after a glyph's `BITMAP` rows that is not `ENDCHAR`** (1.3.0),
+  such as an extra row. Blank and `COMMENT` lines may stand there, but not
+  between the rows. (1.3.0 itself refused the comment as well.)
+- **A `STARTCHAR` or `ENDFONT` inside a glyph, or an `ENDFONT` before the
+  first glyph** (1.3.1). The file has lost lines. It used to load, with one
+  glyph's codepoint drawing the next glyph's bitmap.
+- **A number with trailing characters** (1.3.0). `ENCODING 0x41` used to
+  load as U+0000.
+- **A repeated `STARTFONT`, `FONTBOUNDINGBOX` or `CHARS`** (1.3.0).
 
 When two glyphs carry the same `ENCODING`, the later one (the higher
 glyph index) wins.

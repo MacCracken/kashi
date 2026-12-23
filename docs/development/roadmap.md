@@ -1,24 +1,18 @@
 # kashi — Roadmap
 
-> **Last Updated**: 2026-10-30 (after 1.3.0)
+> **Last Updated**: 2026-12-23 (1.3.1)
 >
 > Forward-facing only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md);
 > the live state is in [`state.md`](state.md).
 >
-> **1.3.0 shipped the hardening pass** (audit 2026-10-30). One follow-up
-> remains under 1.3.x; the milestones after it each wait for a consumer to
-> need them.
+> **The hardening line is done**: 1.3.0 (audit 2026-10-30) and 1.3.1 (audit
+> 2026-12-23). The milestones below each wait for a consumer to need them,
+> or for something outside kashi.
 >
 > The version numbers set an order, not a schedule. If a later milestone's
 > trigger arrives first, that milestone ships first and the rest renumber.
 > Toolchain pin moves fall in between as patch releases (see *Moving the
 > cyrius pin* below).
-
-## 1.3.x — Follow-ups to the 1.3.0 audit
-
-- [ ] **aarch64 CI leg** (audit T8). Every suite passes under
-  qemu-aarch64 and the test files compile for `--aarch64` since 1.3.0. CI
-  still runs x86_64 only, though agnos builds the core for aarch64 too.
 
 ## 1.4.x — Unicode coverage (when a consumer names a glyph)
 
@@ -53,6 +47,11 @@ actually draws.
   metrics ([ADR 0009](../adr/0009-pcf-import.md)).
 - **Streaming loads** (`kashi_load_*_stream`), for a consumer that cannot
   hold the whole file in one buffer.
+- **The rest of the kbd text-table format** (audit 2026-12-23, P2). Glyph
+  ranges (`0x21-0x7e idem`, `0x00-0x1f U+25e6`) and comma-joined sequences
+  (`U+0041, U+0300`). The text attach refuses both today, and 35 of the 63
+  `.uni` files kbd ships use ranges. The audit's prototype matched
+  `psfaddtable` on all 62 that `psfaddtable` takes.
 
 **Trigger:** a real font a consumer must render fails to load, or needs a
 bigger buffer than the consumer can give.
@@ -71,9 +70,24 @@ bigger buffer than the consumer can give.
   is semver-compatible because consumers reference the constant by name.
   **Gate:** agnos asks for the cell size.
 - **6.7 syntax in the core**, e.g. glyph-buffer sizes written as
-  `[bytes / 8]` (cyrius 6.7.2). **Gate:** every consumer that compiles
-  `src/font_data.cyr` pins cyrius ≥ 6.7.2. Today they are on 6.6.3 – 6.6.20
-  ([`state.md`](state.md), *Consumers*).
+  `[bytes / 8]` (cyrius 6.7.2). The gate is met: every consumer that
+  compiles `src/font_data.cyr` pins 6.7.18 or later since 2026-12
+  ([`state.md`](state.md), *Consumers*). Nothing needs it yet, so it waits
+  for a change that touches those declarations anyway.
+- **Word stores in `kashi_font_init`** (audit 2026-12-23, C3). Packing each
+  glyph with 8-byte stores takes a call from 16.3 to 6.9 µs with the same
+  bytes, measured on a prototype that builds on every consumer pin. It
+  changes a stated rule: the core uses `load8` / `store8` and arithmetic
+  only. **Gate:** the maintainer decides the rule. dhancha, which pays per
+  draw, gains more from a `kashi_font_is_ready()` guard.
+- **A registry that survives `alloc_reset()`** (audit 2026-12-23, L2). Today
+  the rule is documented ([`loading.md`](../api/loading.md#memory-and-the-allocator)).
+  The full fix keeps the registry in memory a reset cannot take, or adds a
+  public reset call. **Gate:** a consumer of the library face that resets
+  its heap, or one whose oldest pin is ≥ 6.7.19 (the stdlib piece it needs).
+- **The `fstat` reader on macOS** (audit 2026-12-23, L8), so that a FIFO or
+  tty path is refused there too. `O_NOCTTY` is `0x20000` on Darwin, and the
+  Linux value means something else there. **Gate:** a Mac to run it on.
 
 ## 2.0 candidates (breaking; not booked)
 
@@ -162,15 +176,16 @@ its CHANGELOG entry.
      generated and ignored.
 3. **Gate set**, run the way CI runs it:
    - **Build.** `cyrius build` the library and the `CYRIUS_DCE=1` demo, and
-     record both sizes. `tests/kashi.fcyr` also builds to `build/kashi`, so
-     rebuild the library before comparing sizes or bytes.
+     record both sizes. Also build the library, the demo and the glyph sheet
+     with `--aarch64`, `--agnos` and `--win`, each `--strict`.
    - **Test.** `cyrius test` runs every suite; record each assertion
      count. Then `cyrius fuzz tests/kashi.fcyr`. Repeat both under the
      allocator poison mode, `CYRIUS_POISON=1 cyrius test` and `cyrius fuzz
      --poison tests/kashi.fcyr`, as CI does since 1.3.0. Where qemu is
      available, `cyrius test --aarch64` too.
    - **Vet.** `cyrius vet` on the four freestanding files must print "no
-     dependencies".
+     dependencies". It reads `include` lines only, so also build each file
+     alone with `--no-deps`: an undefined function there is a stdlib call.
    - **Format and lint.** `cyrius fmt --check` and `cyrius lint
      --exit-with-count --strict-deferrals` on every source file. A bare
      `cyrius lint` exits 0 on warnings.
@@ -185,7 +200,8 @@ its CHANGELOG entry.
      byte unchanged" fails.
 4. **The bundle.**
    - **Regenerate:** `cyrius distlib`, then commit `dist/kashi.cyr` +
-     `dist/kashi.deps`. CI fails on drift.
+     `dist/kashi.deps`. CI fails on drift (`cyrius distlib --check`), and if
+     the sidecar's leaves are not exactly `[deps].stdlib`.
    - **Scratch consumer:** build one against the bundle on the oldest pin a
      consumer uses and on the new pin. It declares `[deps.kashi]` with
      `git`, an existing `tag`, `path` = this checkout, and `modules =
@@ -195,6 +211,9 @@ its CHANGELOG entry.
      for both `deps` and `build`; it resolves into `build/local-deps/lib/`.
      A path-only entry is refused.
    - **Check** that `head -2` of the vendored bundle names the new version.
+   - **All targets:** have the consumer call a `*_file` loader and build it
+     with `--aarch64`, `--agnos` and `--win` too. A stdlib call the old pin
+     lacks fails only there (found in 1.3.1's review).
 5. **The glyph sheet.** `cyrius build docs/examples/glyph_sheet.cyr
    build/glyph_sheet && ./build/glyph_sheet | sha256sum` must equal
    `docs/examples/glyph_sheet.sha256`, which CI checks on every push.

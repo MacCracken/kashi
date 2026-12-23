@@ -1,4 +1,4 @@
-# `kashi_pcf_cp_to_idx` wraps a codepoint above U+FFFF into the BMP — RESOLVED (1.2.2)
+# `kashi_pcf_cp_to_idx` wraps a codepoint above U+FFFF into the BMP — RESOLVED (1.2.2; ARCHIVED — fixed)
 
 **Status:** ✅ **RESOLVED in kashi 1.2.2** (2026-10-29) — see *Resolution* at the end. Found 2026-10-29 by the 1.2.1
 doc sweep while checking `docs/api/parsers.md` against `src/font_pcf.cyr`. Not fixed in 1.2.1, a toolchain + docs
@@ -58,3 +58,7 @@ Fixed as suggested: `if (cp > 0xFFFF) { return 0 - 1; }` sits in `kashi_pcf_cp_t
 - **Mutation.** With the guard removed, the unit suite fails 3 assertions and the fuzz harness exits 11.
 - **Gates.** The glyph sheet and the demo output are byte-identical, and the sizes and the bench are unchanged.
   `dist/kashi.cyr` regenerated.
+
+## Closed (1.3.1, 2026-12-23)
+
+Archived. Re-checked on cyrius 6.7.24: removing the guard fails three unit assertions and the PCF fuzz contract.

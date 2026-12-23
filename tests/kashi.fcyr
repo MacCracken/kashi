@@ -213,8 +213,8 @@ fn _fz_puts(s) {
 #
 # A region of readable pages followed by one inaccessible page. _fz_place
 # copies an input so its last byte is the last readable byte: any read at or
-# past `len` faults. Inputs larger than the region (none here) or a failed
-# mapping fall back to the unguarded source buffer.
+# past `len` faults. main refuses to run if the mapping fails. An input larger
+# than the region (none here) would stay in its unguarded source buffer.
 var _fz_gp_end = 0;
 var _fz_gp_cap = 0;
 
@@ -317,7 +317,7 @@ fn fuzz_core_geometry() {
     if (KASHI_EXT_FIRST != 0x100) { return 10; }
     var cells = 0xFF - 0x20 + 1 + KASHI_EXT_LAST - KASHI_EXT_FIRST + 1;
     var f = 0;
-    while (f < 3) {
+    while (f < KASHI_RT_FONT_BASE) {
         if (_fz_core_bytes(f) != cells * _fz_core_h(f) * _fz_core_stride(f)) { return 9; }
         f = f + 1;
     }
@@ -3045,7 +3045,8 @@ enum _FzRounds {
 fn main() {
     alloc_init();
     kashi_font_init();
-    _fz_gp_init(64);
+    # Without the guard page an over-read passes unseen: say so, don't fuzz on.
+    if (_fz_gp_init(64) == 0) { return _fz_fail("setup", 215); }
     _bdf_exp = alloc(48 * 128);
     _pcf_exp = alloc(48 * 128);
     _pcf_cells = alloc(3 * 48 * 8);

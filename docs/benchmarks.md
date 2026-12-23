@@ -25,6 +25,11 @@ measures the accessors in isolation:
 | `cp437_from_unicode_high` | `kashi_cp437_from_unicode(0xE7)` — a CP437 high-half codepoint: binary search of the 128-entry reverse index. |
 | `font_row_builtin_cp` | `kashi_font_row(VGA, 0xE7, row)` — the library face on a built-in with a non-ASCII codepoint: map + core row fetch, per call. |
 | `font_init` | One `kashi_font_init()` — packing the three built-in tables, the 9×16 derivation and the Unicode index (1.1.0). Init-time work, but not a one-off everywhere: dhancha calls it on every bitmap-text draw. |
+| `load_psf2_512`, `load_psf2_rev_4096`, `load_bdf_256`, `load_pcf_256` | One whole load of a font the bench builds in memory (1.3.0); described under *1.3.0* below. |
+| `glyph_draw_ptr_rt` | One 8×16 glyph of a 512-glyph runtime font with a map: `kashi_font_ptr` once, then `load8` for each of its 16 rows (1.3.1). |
+| `glyph_draw_row_rt` | The same glyph by 16 `kashi_font_row` calls, each looking the codepoint up again (1.3.1). |
+| `seq_glyph_512` | One `kashi_font_seq_glyph` on a two-codepoint sequence among 512 (1.3.1). |
+| `load_pcf_bmp` | Loading the `load_pcf_256` font behind an encodings table that spans U+0000 – U+FFFF, nearly all of it empty (1.3.1). |
 
 ## How to run
 
@@ -37,7 +42,60 @@ few times and take the steady-state figure; sub-microsecond ops use a
 ≥1e6-iteration batch to amortize `clock_gettime` overhead (see the
 `tests/kashi.bcyr` header).
 
-## Current — 1.3.0 (2026-10-30, cyrius 6.7.18)
+## Current — 1.3.1 (2026-12-23, cyrius 6.7.24)
+
+Host: AMD Ryzen 7 5800H, x86_64 Linux (load average falling from 3.0 to 2.3,
+no other heavy process). Three binaries, all built `CYRIUS_DCE=1` from the
+1.3.1 `tests/kashi.bcyr`: **1.3.0** on its own cyrius 6.7.18, **1.3.0's
+source on 6.7.24**, and **1.3.1** on 6.7.24. So the toolchain's share and
+kashi's can be told apart.
+
+Nine interleaved rounds; the table gives the median of the per-op means.
+1.3.0's own figures came out within 6 % of the ones recorded for it below
+(`cp437_from_unicode_ascii`: 4.0 ns against 3.5).
+
+| Benchmark | 1.3.0 (6.7.18) | 1.3.0 on 6.7.24 | 1.3.1 (6.7.24) | toolchain alone | kashi alone | both | iters |
+|---|---|---|---|---|---|---|---|
+| `glyph_row` | 18.1 ns | 10.0 ns | **3.7 ns** | −45 % | −63 % | **−80 %** | 1,000,000 |
+| `glyph_ptr` | 7.4 ns | 3.5 ns | **2.5 ns** | −53 % | −27 % | **−66 %** | 1,000,000 |
+| `scan_vga_8x16` | 59.0 µs | 34.5 µs | **12.6 µs** | −42 % | −64 % | **−79 %** | 10,000 |
+| `font_row_builtin` | 23.0 ns | 13.0 ns | **7.5 ns** | −43 % | −42 % | **−67 %** | 1,000,000 |
+| `font_row_runtime` | 44.9 ns | 27.3 ns | **16.4 ns** | −39 % | −40 % | **−64 %** | 1,000,000 |
+| `font_row_runtime_cp` | 60.1 ns | 42.5 ns | **25.3 ns** | −29 % | −40 % | **−58 %** | 1,000,000 |
+| `cp437_from_unicode_ascii` | 4.0 ns | 3.1 ns | **3.1 ns** | −23 % | 0 % | **−24 %** | 1,000,000 |
+| `cp437_from_unicode_high` | 25.6 ns | 17.1 ns | **14.6 ns** | −33 % | −14 % | **−43 %** | 1,000,000 |
+| `font_row_builtin_cp` | 41.4 ns | 27.1 ns | **19.0 ns** | −34 % | −30 % | **−54 %** | 1,000,000 |
+| `font_init` | 20.9 µs | 14.2 µs | **15.1 µs** | −32 % | +6 % | **−28 %** | 10,000 |
+| `load_psf2_512` | 63.6 µs | 33.7 µs | **28.9 µs** | −47 % | −14 % | **−55 %** | 500 |
+| `load_psf2_rev_4096` | 1.11 ms | 765 µs | **344 µs** | −31 % | −55 % | **−69 %** | 20 |
+| `load_bdf_256` | 259 µs | 163 µs | **143 µs** | −37 % | −12 % | **−45 %** | 200 |
+| `load_pcf_256` | 42.5 µs | 33.9 µs | **21.2 µs** | −20 % | −38 % | **−50 %** | 500 |
+| `glyph_draw_ptr_rt` | 76.9 ns | 53.7 ns | **37.1 ns** | −30 % | −31 % | **−52 %** | 200,000 |
+| `glyph_draw_row_rt` | 1.14 µs | 847.0 ns | **476.0 ns** | −26 % | −44 % | **−58 %** | 50,000 |
+| `seq_glyph_512` | 112.0 ns | 84.6 ns | **88.5 ns** | −24 % | +5 % | **−21 %** | 200,000 |
+| `load_pcf_bmp` | 1.15 ms | 781 µs | **211 µs** | −32 % | −73 % | **−82 %** | 100 |
+
+- **Rendering: 52 – 80 % less time per call.** Roughly half is the
+  toolchain. kashi's half: a built-in row is one bounds check and one load
+  from its font's own table, and a runtime accessor looks its font up once
+  and checks its bounds in one place.
+- **Loading: 45 – 82 % less.** Maps are sorted as single packed keys, and
+  a PCF map is sized to the cells that map a glyph (`load_pcf_bmp`).
+- **Slightly slower from kashi's side:** `font_init` by 6 % and
+  `seq_glyph_512` by 5 %. With the toolchain's gain both are faster than
+  1.3.0 as released.
+- **The worst PSF load inside the 256 KiB cap** went from ~1.4 s to ~12 ms
+  (`docs/audit/2026-12-23-audit.md`, P1). `tests/psf_rules.tcyr` keeps it
+  there.
+
+**Sizes** (x86_64):
+
+| Binary | 1.3.0 (6.7.18) | 1.3.0 on 6.7.24 | 1.3.1 (6.7.24) |
+|---|---|---|---|
+| library, `build/kashi` | 204,088 B | 162,496 B | **137,184 B** |
+| demo, DCE | 56,840 B | 33,456 B | **33,464 B** |
+
+## Previous — 1.3.0 (2026-10-30, cyrius 6.7.18)
 
 Host: AMD Ryzen 7 5800H, x86_64 Linux (load average ~0.2). Two binaries,
 both built `CYRIUS_DCE=1` on 6.7.18 from the same 1.3.0 `tests/kashi.bcyr`:
@@ -80,7 +138,7 @@ in-memory font built by the bench itself:
   At the 256 KiB cap the audit measured 204 s → 69 ms
   (`docs/audit/2026-10-30-audit.md`, L1).
 
-## Previous — 1.2.2 (2026-10-29, cyrius 6.7.18)
+## Earlier — 1.2.2 (2026-10-29, cyrius 6.7.18)
 
 Host: AMD Ryzen 7 5800H, x86_64 Linux (load average ~0.3). Two binaries,
 both built `CYRIUS_DCE=1` on 6.7.18: **1.2.1** (the tag, rebuilt in a
@@ -271,6 +329,9 @@ noise — only structural shifts are called out below.
 | **1.2.2** (2026-10-29, 6.7.18) | 18 | 7 | 59,025 | 23 | 44 | 60 |
 | 1.2.2 (re-run 2026-10-30) | 18 | 7 | 58,134 | 23 | 44 | 59 |
 | **1.3.0** (2026-10-30, 6.7.18) | 18 | 7 | 57,709 | 22 | 44 | 59 |
+| 1.3.0 (re-run 2026-12-23) | 18 | 7 | 59,038 | 23 | 45 | 60 |
+| 1.3.0 on 6.7.24 (2026-12-23) | 10 | 3 | 34,531 | 13 | 27 | 42 |
+| **1.3.1** (2026-12-23, 6.7.24) | 4 | 3 | 12,561 | 8 | 16 | 25 |
 
 > The 0.7.x cuts (BDF, PCF, sidecar tables) added parsers / load paths
 > but **did not touch the hot accessors**, so they aren't separately
@@ -292,7 +353,9 @@ noise — only structural shifts are called out below.
 > the same in all three. The 2026-10-29 rows are three interleaved
 > sessions: `1.1.1-on-6.6.20` with `1.2.0`, then `1.2.0-on-6.7.9` with
 > `1.2.1`, then `1.2.1-rerun` with `1.2.2`. Compare within a pair; the
-> later pairs ran ~3 % lower across the board.
+> later pairs ran ~3 % lower across the board. The three 2026-12-23 rows are
+> one interleaved session too (CSV versions `1.3.0-rerun`,
+> `1.3.0-on-6.7.24`, `1.3.1`).
 
 ## Structural shifts called out
 
@@ -327,28 +390,42 @@ These are the only non-noise transitions in the table above:
   glyph-sheet pin, `docs/examples/glyph_sheet.sha256`, is the proof), so
   this is a free improvement rather than a behaviour change.
 
+- **1.3.0 → 1.3.1 (`glyph_row` 18 → 4 ns, same session)**: both sides moved. The
+  6.7.24 compiler alone takes 1.3.0's source to 10 ns; the rewritten
+  accessors do the rest. Every accessor and every load gained.
+
 Everything else is within ±2 ns / ±1,000 ns of the preceding row —
-sample variance on a single host. The hot path has been **stable
-within noise from 0.4.0 onward**, source-side; toolchain-side it has
-only improved.
+sample variance on a single host. The hot path was **stable within noise
+from 0.4.0 to 1.3.0**, source-side; 1.3.1 is the first release to rewrite
+it.
 
 ## Hot-path render pattern
 
 For a console rendering bytes at the per-row floor (kashi's intended
-shape), resolve once, read rows:
+shape), resolve once, read rows. Height and stride are per font, and each
+face answers only for its own ids:
 
 ```cyrius
-var p = kashi_font_ptr(id, codepoint);    # one lookup
+var h = kashi_font_height(id);
+var stride = kashi_font_stride(id);
+if (id >= KASHI_RT_FONT_BASE) {
+    h = kashi_rt_font_height(id);
+    stride = kashi_rt_font_stride(id);
+}
+var p = kashi_font_ptr(id, codepoint);     # one lookup per glyph
 if (p != 0) {
     var row = 0;
-    var h = kashi_font_height(id);
     while (row < h) {
-        var bits = load8(p + row);         # 1 ns/row direct
-        # ... blit bits ...
+        var bits = load8(p + row * stride);   # the row's leading byte
+        # ... blit bits; bytes 1 .. stride - 1 follow it ...
         row = row + 1;
     }
 }
 ```
+
+(Until 1.3.1 this example took the height from the core for every id and
+ignored the stride, so it drew nothing for a runtime font and wrong rows
+for the 9×16.)
 
 This skirts the `kashi_font_row` overhead per row and is what
 agnos's framebuffer console does. For a built-in font it also pays the
@@ -359,7 +436,7 @@ Unicode → cell mapping (1.1.0) once per glyph instead of once per row.
 Each release (or whenever an accessor's cost changes), append rows
 to `benchmarks/history.csv` for the new version and refresh the
 "Current" + "Trend" tables above. A pure toolchain bump is still a
-release: record it, because the toolchain is the one thing that had
+release: record it, because until 1.3.1 the toolchain was the one thing that had
 moved these numbers since 0.4.0 (1.1.0's mapping cost aside). Measure the
 old and new binaries in one interleaved session — the host's absolute
 figures drift by more than the deltas worth reporting. `scan_vga_8x16` is recorded

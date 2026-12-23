@@ -862,7 +862,10 @@ fn main() {
     test_pcf_file_roundtrip();
     test_psf_tab_file_roundtrip();
 
-    return assert_summary();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
 }
 
 var exit_code = main();

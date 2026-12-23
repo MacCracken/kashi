@@ -1,6 +1,7 @@
 # 001 — Module-scope glyph buffers are byte-addressed inside u64-slot arrays
 
-> **Last Updated**: 2026-10-29 (1.2.0 — array-size expressions compile from
+> **Last Updated**: 2026-12-23 (1.3.1 — from cyrius 6.7.20 the storage is no
+> longer in the file image. 1.2.0 — array-size expressions compile from
 > cyrius 6.7.2; the core keeps enum sizes for its consumers' 6.6.x pins.
 > 1.1.1 — the buffers are declared in u64
 > slots, sized to exactly the bytes used; until 1.1.1 the element count was
@@ -44,10 +45,11 @@ group checks the same N the declarations use (`_KASHI_FONT16_SLOTS * 8 ==
 literal or an enum constant, not an expression, so it cannot be written
 `[3616 / 8]`. From 6.7.2 it can: on kashi's 6.7.9 pin (1.2.0)
 `var a[3616 / 8];` reserves 452 slots, measured. The core still keeps the
-enum and its literal sizes. agnos, dhancha, crab, puka, jalwa and
-aethersafha compile `src/font_data.cyr` on their own 6.6.x pins, so the core
-must not use syntax added in 6.7. The `_` prefix marks the enum internal
-(`docs/api/README.md`).
+enum and its literal sizes, because the tests name them. Every consumer
+compiles `src/font_data.cyr` on its own pin, so the core keeps to syntax
+the oldest of those accepts; that was a 6.6.x through 1.3.0 and is 6.7.18
+now (`docs/development/state.md`, *Consumers*). The `_` prefix marks the
+enum internal (`docs/api/README.md`).
 
 ### Adding a cell or a font
 
@@ -61,10 +63,16 @@ without growing the buffers fails four assertions).
 
 ## The size, and who pays it
 
-cycc writes module-scope storage into the **file image** as zeros — it is
-not a BSS segment that costs nothing on disk — so every byte reserved here
-is a byte of every binary that links the core, the agnos kernel image
-included. 1.1.1's sizing is 12,656 B for the three glyph buffers (plus the
+**Up to cyrius 6.7.19**, cycc writes module-scope storage into the **file
+image** as zeros, so every byte reserved here is a byte of every binary
+that links the core, the agnos kernel image included. **From 6.7.20** a
+zero-initialized global takes memory only (.bss): a program that includes
+only the core measured 38,736 B on every pin from 6.6.3 to 6.7.18 and
+20,904 B on 6.7.20 and 6.7.24. Which one a consumer pays depends on *its*
+pin. The memory is reserved either way, so the sizing below still matters
+to a kernel with a fixed image ceiling.
+
+1.1.1's sizing is 12,656 B for the three glyph buffers (plus the
 1 KiB reverse index); 1.1.0 reserved 101,248 B for the same 12,656 B used.
 
 Measured on cyrius 6.6.20 (1.1.0 → 1.1.1, nothing else changed): the
@@ -75,7 +83,7 @@ short of 7/8 of 101,248 (88,592) because globals are aligned (6.6.13: 8,
 and on x86 16 for anything over 8 bytes), and the 1.1.1 declaration order
 packs one alignment gap tighter. agnos measured the full 88,592 B of
 headroom in its own image (issue
-`docs/development/issues/2026-10-13-font-arrays-declared-u64-for-byte-tables.md`).
+`docs/development/issues/archived/2026-10-13-font-arrays-declared-u64-for-byte-tables.md`).
 
 ## Why it was 8× until 1.1.1, and why that reasoning did not hold
 

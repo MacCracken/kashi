@@ -1,4 +1,4 @@
-# kashi — top-level test entry (referenced by cyrius.cyml [build].test).
+# kashi — top-level test entry (named by cyrius.cyml [test].files).
 # Runs the freestanding font-data core tests plus library-skeleton checks.
 # Uses the stdlib assert harness (assert / assert_eq / assert_summary) so
 # the summary line is the canonical "N passed, M failed" CI greps for.
@@ -60,6 +60,54 @@ fn test_glyph_row_byte() {
     # First cell past the extension block (1.1.0 moved the bound from 0xFF).
     assert_eq(kashi_glyph_row_byte(KASHI_FONT_VGA_8X16, KASHI_EXT_LAST + 1, 10, 0), 0, "oob ch");
     assert_eq(kashi_glyph_row_byte(99, 0x41, 0, 0), 0, "unknown font");
+    # 1.3.1: byte 1 of the 9x16 has its own guards. A cell this far out
+    # faults instead of answering 0 if the upper one is lost.
+    assert_eq(kashi_glyph_row_byte(KASHI_FONT_VGA_9X16, 0x40000000, 0, 1), 0, "far cell, byte 1 -> 0");
+    assert_eq(kashi_glyph_row_byte(KASHI_FONT_VGA_9X16, 0x1F, 0, 1), 0, "low cell, byte 1 -> 0");
+    return 0;
+}
+
+# 1.3.1 wrote the row accessors flat: each font's height and stride are
+# literals in them as well as in kashi_font_height / kashi_font_stride. For
+# every built-in id the two must agree, so a font added to one place only
+# fails here instead of drawing blank.
+fn test_rows_match_metadata() {
+    test_group("rows match the metadata");
+    var id = 0;
+    while (id < KASHI_RT_FONT_BASE) {
+        var h = kashi_font_height(id);
+        var stride = kashi_font_stride(id);
+        var bad = 0;
+        var ink = 0;
+        var ch = KASHI_GLYPH_FIRST;
+        while (ch <= KASHI_EXT_LAST) {
+            var p = kashi_glyph_ptr(id, ch);
+            var row = 0;
+            while (row < h) {
+                if (kashi_glyph_row(id, ch, row) != load8(p + row * stride)) { bad = bad + 1; }
+                var b = 0;
+                while (b < stride) {
+                    var bits = kashi_glyph_row_byte(id, ch, row, b);
+                    if (bits != load8(p + row * stride + b)) { bad = bad + 1; }
+                    if (bits != 0) { ink = ink + 1; }
+                    b = b + 1;
+                }
+                if (kashi_glyph_row_byte(id, ch, row, stride) != 0) { bad = bad + 1; }
+                row = row + 1;
+            }
+            # One row past the glyph is the next glyph's first row in memory.
+            if (kashi_glyph_row(id, ch, h) != 0) { bad = bad + 1; }
+            var past = 0;
+            while (past < stride) {
+                if (kashi_glyph_row_byte(id, ch, h, past) != 0) { bad = bad + 1; }
+                past = past + 1;
+            }
+            ch = ch + 1;
+        }
+        assert_eq(bad, 0, "every row byte is the one the metadata addresses");
+        assert_gt(ink, 0, "the font draws something");
+        id = id + 1;
+    }
     return 0;
 }
 
@@ -346,7 +394,7 @@ fn test_cp437_unit() {
 }
 
 # --- library surface (src/lib.cyr): result codes + bad-arg rejection ---
-# Runs before any runtime registration, so kashi_font_total is still 2.
+# Runs before any runtime registration, so kashi_font_total is still 3.
 
 fn test_lib_skeleton() {
     test_group("library surface");
@@ -1201,8 +1249,9 @@ fn test_bdf_parse_errors() {
     assert_eq(kashi_bdf_parse_header(0, 100, &hdr, &ctx), KASHI_BDF_EINVAL, "null buf einval");
     var b = alloc(256);
     assert_eq(kashi_bdf_parse_header(b, 0 - 1, &hdr, &ctx), KASHI_BDF_EINVAL, "neg len einval");
-    # No STARTFONT — non-empty buffer of garbage.
+    # A line before STARTFONT, in a header that is otherwise complete.
     var p = _bdf_str(b, 0, "GARBAGE\n");
+    p = _bdf_str(b, p, "STARTFONT 2.1\nFONTBOUNDINGBOX 8 8 0 0\nCHARS 1\nSTARTCHAR A\n");
     assert_eq(kashi_bdf_parse_header(b, p, &hdr, &ctx), KASHI_BDF_EFORMAT, "no startfont eformat");
     # STARTFONT but no FONTBOUNDINGBOX before CHARS.
     var b2 = alloc(256);
@@ -1230,13 +1279,15 @@ fn test_bdf_parse_errors() {
     p4 = _bdf_str(b4, p4, "CHARS 1\n");
     p4 = _bdf_str(b4, p4, "STARTCHAR A\n");
     assert_eq(kashi_bdf_parse_header(b4, p4, &hdr, &ctx), KASHI_BDF_EFORMAT, "fbb height 0 eformat");
-    # Properties block missing ENDPROPERTIES.
+    assert_eq(kashi_bdf_parse_header(b + 8, p - 8, &hdr, &ctx), KASHI_BDF_OK, "the same without it parses");
+    # Properties block missing ENDPROPERTIES, again in a complete header.
     var b5 = alloc(256);
     var p5 = 0;
     p5 = _bdf_str(b5, p5, "STARTFONT 2.1\n");
     p5 = _bdf_str(b5, p5, "FONTBOUNDINGBOX 8 8 0 0\n");
     p5 = _bdf_str(b5, p5, "STARTPROPERTIES 1\n");
     p5 = _bdf_str(b5, p5, "FOUNDRY \"x\"\n");
+    p5 = _bdf_str(b5, p5, "CHARS 1\nSTARTCHAR A\n");
     assert_eq(kashi_bdf_parse_header(b5, p5, &hdr, &ctx), KASHI_BDF_EFORMAT, "unterminated props eformat");
     return 0;
 }
@@ -1918,17 +1969,27 @@ fn test_audit_f7_pcf_encodings_unknown_bits() {
     return 0;
 }
 
-# F8: PCF with duplicate TOC type entries is rejected.
+# F8: PCF with duplicate TOC type entries is rejected. The font keeps all
+# three required tables and gains a fourth TOC entry, so only its type can
+# decide: an unknown type is ignored, a repeated one refused.
 fn test_audit_f8_pcf_duplicate_toc() {
     test_group("audit F8: PCF duplicate TOC entries");
+    var three = alloc(512);
+    var len = _mk_pcf(three, 0, 1);
     var buf = alloc(512);
-    var len = _mk_pcf(buf, 0, 1);
+    memset(buf, 0, 512);
+    memcpy(buf, three, 56);
+    memcpy(buf + 72, three + 56, len - 56);
+    _put32(buf, 4, 4);
+    _put32(buf, 20, load32(three + 20) + 16);
+    _put32(buf, 36, load32(three + 36) + 16);
+    _put32(buf, 52, load32(three + 52) + 16);
     var hdr[56];
     var ctx[144];
-    # Patch the BDF_ENCODINGS TOC entry's type to METRICS (duplicate).
-    # ENCODINGS TOC at offset 40; type field at +0 → buf+40.
-    _put32(buf, 40, 0x04);   # change from PCF_TYPE_BDF_ENCODINGS (0x20) to PCF_TYPE_METRICS (0x04)
-    assert_eq(kashi_pcf_parse_header(buf, len, &hdr, &ctx), KASHI_PCF_EFORMAT,
+    _put32(buf, 56, 0x1000);
+    assert_eq(kashi_pcf_parse_header(buf, len + 16, &hdr, &ctx), KASHI_PCF_OK, "a fourth, unknown table parses");
+    memcpy(buf + 56, buf + 8, 16);
+    assert_eq(kashi_pcf_parse_header(buf, len + 16, &hdr, &ctx), KASHI_PCF_EFORMAT,
       "pcf duplicate METRICS TOC entry -> EFORMAT");
     return 0;
 }
@@ -1970,6 +2031,7 @@ fn main() {
 
     test_metadata();
     test_glyph_row_byte();
+    test_rows_match_metadata();
     test_encoded_gate();
     test_vga_8x16_bytes();
     test_cga_8x8_bytes();
@@ -2019,7 +2081,10 @@ fn main() {
     test_audit_f8_pcf_duplicate_toc();
     test_audit_f9_attach_stale_state();
 
-    return assert_summary();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
 }
 
 var exit_code = main();
