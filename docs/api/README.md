@@ -23,7 +23,9 @@
 > (2026-12-23) added no symbol: `KASHI_EXT_LAST` / `_COUNT` rose, so
 > `kashi_glyph_encoded` accepts `0x100..0x12D`, and 135 codepoints that
 > answered `0` have a glyph
-> ([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)).
+> ([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)). It also corrected
+> 86 glyphs of the CGA 8×8's high half, an exception to the freeze
+> ([core.md, Stability](core.md#stability)).
 
 This is the full reference for kashi's public surface — 44 public
 functions and 21 enum groups across two faces (freestanding + library).

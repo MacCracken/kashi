@@ -11,22 +11,25 @@
 
 **1.4.0** — Minor: Unicode coverage
 ([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)). No symbol or
-signature changed; no glyph that existed changed.
+signature changed.
+- **8×8 font corrected.** 86 of the 128 cells of its high half were not
+  Linux's `font_8x8.c`, as ADR 0007 says they are; now they are. The one
+  change to glyphs that existed, in a font no consumer draws.
 - **Glyphs.** 44 more extension cells in each built-in font: CP437's 31
   pictures (☺ … ▼) and 13 marks (— – − × ‘ ’ “ ” ● ✓ ✗ ⚠ ³).
 - **Map.** 361 codepoints resolve (was 226), 91 of them aliases. No codepoint
   past ASCII answers a printable ASCII cell.
-- **Audit.** No bug in the shipped code; one helper that trusted its caller,
-  and eight test gaps, all closed
+- **Audit.** No bug in the code; the 8×8's wrong glyphs, one helper that
+  trusted its caller, and eight test gaps, all closed
   ([record](../audit/2026-12-23-audit-1.4.0.md)).
-- **Tests.** **1,831** assertions in ten files (was 1,785). The glyph-sheet
-  pin is `b71bd8d8…`.
-- **Cost.** `kashi_font_init` @@INITD@@; ASCII and the high half look up as
-  before. A program that links only the core grows by 5,240 B of code and
-  2,464 B of memory. Library 137,184 → 145,376 B, demo 33,464 → 37,560 B.
-- **Open.** The 8×8 font's high half is not Linux's `font_8x8.c`
-  ([issue](issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)); it waits
-  for a decision.
+- **Tests.** **1,835** assertions in ten files (was 1,785). The glyph-sheet
+  pin is `f4f1a6a3…`.
+- **Origin of the glyphs.** The pages and comments no longer call them
+  public-domain IBM data, which no source shows. They name Linux's GPL-2.0
+  files instead (ADR 0004, amendment).
+- **Cost.** `kashi_font_init` takes 17.2 µs (was 15.1); ASCII and the high
+  half look up as before. A program that links only the core grows by 5,240 B
+  of code and 2,464 B of memory. Library 137,184 → 145,376 B, demo 33,464 → 37,560 B.
 
 **1.3.1** — Patch: cyrius 6.7.24, test-only stdlib modules apart, and a
 second P(-1) pass, over what 1.3.0 rewrote
@@ -313,11 +316,10 @@ out-of-scope; none are booked.
   224 slots) + the extension block `0x100..0x12D` ('…', '�' since 1.1.0;
   CP437's pictures and 13 marks since 1.4.0).
   Three built-in fonts:
-  - `KASHI_FONT_VGA_8X16` (id 0) — IBM VGA BIOS 8×16, 224 glyphs (full
-    CP437; PD source = Linux's `font_8x16.c`).
+  - `KASHI_FONT_VGA_8X16` (id 0) — VGA-style 8×16, 224 glyphs (full
+    CP437; the bytes of Linux's `font_8x16.c`).
   - `KASHI_FONT_CGA_8X8` (id 1) — dual-sourced 8×8 (hand-drawn AGNOS
-    original for `0x20..0x7F`; `0x80..0xFF` meant to be Linux's PD
-    `font_8x8.c`, 86 cells of which are not).
+    original for `0x20..0x7F`, Linux's `font_8x8.c` for `0x80..0xFF`).
   - `KASHI_FONT_VGA_9X16` (id 2) — VGA 9×16 derived at init from
     `KASHI_FONT_VGA_8X16` + the VGA col-9 replication rule.
   - Accessors: `kashi_font_init`, `kashi_font_is_ready`,
@@ -373,8 +375,8 @@ out-of-scope; none are booked.
     `kashi_set_active_font` / `kashi_active_font`.
   - Scope: width 1–32 (multi-byte rows up to 4 bytes/row).
 - **Published bundle** — `dist/kashi.cyr` + `dist/kashi.deps`
-  (`cyrius distlib` over the `[lib]` modules; 4,109 lines as distlib
-  reports them, 4,135 by `wc -l`; 3,848 / 3,874 at 1.3.1). Tracked and
+  (`cyrius distlib` over the `[lib]` modules; 4,122 lines as distlib
+  reports them, 4,148 by `wc -l`; 3,848 / 3,874 at 1.3.1). Tracked and
   released since 1.0.10; what a consumer declares as
   `modules = ["dist/kashi.cyr"]`. CI fails on drift. Since 1.1.1 (cyrius
   6.6.18's distlib) it opens with a requires block, and the sidecar names
@@ -384,10 +386,10 @@ out-of-scope; none are booked.
   then '…' and '�' through `kashi_cp437_from_unicode`.
 - **Example / gate** — `docs/examples/glyph_sheet.cyr`, every built-in
   glyph as hex (672 CP437 lines, then the 138 extension lines); sha256
-  pinned in `docs/examples/glyph_sheet.sha256` (`b71bd8d8…` since 1.4.0,
-  `5544d63f…` from 1.1.0 to 1.3.1; the first 672 lines still hash to the
-  1.0.x pin `b68ca4d9…`) and
-  checked in CI.
+  pinned in `docs/examples/glyph_sheet.sha256` (`f4f1a6a3…` since 1.4.0,
+  `5544d63f…` from 1.1.0 to 1.3.1; the CP437 lines alone,
+  `head -672`, hash to `b31dc104…`, `b68ca4d9…` through 1.3.1) and checked in
+  CI.
 
 ## What's booked (not built — future)
 
@@ -450,7 +452,7 @@ is done.
   (6.6.17+); on the 6.6.6 pin, through 1.1.0, it needed
   `cyrius test src/test.cyr`, and CI ran it as its own step from 1.1.0
   (never before).
-- `tests/kashi.tcyr` — 177 assertions (structural invariants for all
+- `tests/kashi.tcyr` — 181 assertions (structural invariants for all
   three built-ins incl. the 9×16 stride-2 group added in 1.0.10; 1.1.0's
   Unicode groups: the full CP437 round trip against the suite's own
   codec copy, the reverse index's order (codepoints strictly ascending)
@@ -458,8 +460,9 @@ is done.
   U+0000..U+10FFFF (exactly 361 map, each to the cell the suite's own
   table names, 1.4.0),
   the 0x7F rule, the extension glyphs' rows in all three fonts, extension
-  bounds, the library face on built-ins across 224 cells × 3 fonts, and
-  FNV-1a proof that `0x20..0xFF` is byte-for-byte 1.0.10; PSF + BDF + PCF
+  bounds, the library face on built-ins across 224 cells × 3 fonts, the 8×8's
+  high half against a copy of Linux's file and box lines that meet in every
+  font (1.4.0), and FNV-1a pins of `0x20..0xFF`; PSF + BDF + PCF
   file round-trips, PSF + sidecar tab file round-trip, missing-file
   negative cases).
 - **1.3.0's hardening suites** (audit 2026-10-30):
@@ -475,7 +478,7 @@ is done.
     `tests/pcf_rules.tcyr`, 127: what each parser must refuse;
   - `tests/api_rules.tcyr`, 81: the registry, attach and accessor
     argument rules, and the text-table grammar.
-- **1,831 assertions total, 0 failed** (ten files, one bare `cyrius
+- **1,835 assertions total, 0 failed** (ten files, one bare `cyrius
   test`; also under `CYRIUS_POISON=1` and under qemu-aarch64, both in CI).
 - `tests/kashi.fcyr`, the fuzz harness. No crashes; every accept path is
   bounds-safe:
@@ -504,7 +507,9 @@ is done.
   1.2.1: flat, every row within ±0.9 % of 1.2.0 on 6.7.9. 1.2.2: flat,
   every row within ±2.6 % of 1.2.1. 1.3.1:
   `glyph_row` −80 %, `font_row_builtin` −67 %, `load_psf2_512` −55 %
-  against 1.3.0 (nine interleaved rounds). 1.4.0: @@BENCHS@@
+  against 1.3.0 (nine interleaved rounds). 1.4.0:
+  `font_init` +14 %, an alias or a miss +4 ns, the rest flat against 1.3.1
+  (nine interleaved rounds).
 - Glyph-sheet pin — `docs/examples/glyph_sheet.sha256`, checked in CI.
 
 ## Cleanliness (P(-1) gates)
@@ -536,14 +541,15 @@ is done.
 
 ## Glyph fidelity
 
-Built-in tables diffed byte-for-byte against agnos's source — **0
-mismatches**. In the extension block, CP437's 31 pictures are Linux's bytes
+The ASCII halves of the 8×16 and the 8×8 were compared byte for byte with
+agnos's source at 0.1.0: **0 mismatches**. The 8×16's high half is Linux's
+`font_8x16.c`. In the extension block, CP437's 31 pictures are Linux's bytes
 in both sizes (compared with a fresh download, 1.4.0). '…', '�' and the 13
 marks are kashi-drawn, not from any ROM; their rows are pinned in
 `src/test.cyr` / `tests/kashi.tcyr` and drawn in ADR 0011 and ADR 0013. The
-8×8 high half is not the table its documentation names: see the
-[issue](issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md). Runtime-loaded fonts (PSF / BDF / PCF) carry their own
-glyphs from the source; kashi exercises round-trips on small
+8×8's high half is Linux's `font_8x8.c` since 1.4.0, which corrected 86 of its
+128 cells ([issue](issues/archived/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)).
+Runtime-loaded fonts (PSF / BDF / PCF) carry their own glyphs from the source; kashi exercises round-trips on small
 synthetic buffers in `src/test.cyr` and `tests/kashi.tcyr`.
 
 ## Dependencies

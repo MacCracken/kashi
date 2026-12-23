@@ -549,7 +549,9 @@ fn _ti_same_glyph(font_id, a, b) {
 # No extension glyph repeats another cell's picture, in either 8-wide font:
 # a dash is not the hyphen, a curly quote not the straight one, '×' not 'x'.
 # A repeat would be an alias spelled as a glyph — and, against an ASCII
-# cell, the look-alike test_cp437_aliases rules out.
+# cell, the look-alike test_cp437_aliases rules out. One pair is allowed:
+# '—' (0x121) sits one row below '-', and in the 8x8 that is the row of '─'
+# (0xC4), a full-width line too.
 fn test_ext_distinct() {
     test_group("extension glyphs are distinct");
     var f = 0;
@@ -559,12 +561,15 @@ fn test_ext_distinct() {
         while (c <= KASHI_EXT_LAST) {
             var o = KASHI_GLYPH_FIRST;
             while (o < c) {
-                if (_ti_same_glyph(f, c, o) == 1) { same = same * 0x1000 + c; }
+                if (_ti_same_glyph(f, c, o) == 1) { same = same * 0x1000000 + c * 0x1000 + o; }
                 o = o + 1;
             }
             c = c + 1;
         }
-        assert_eq(same, 0, "no two cells alike (the extension cells that repeat one, 3 hex digits each)");
+        var want = 0;
+        if (f == KASHI_FONT_CGA_8X8) { want = 0x1210C4; }
+        # `same` lists the pairs, extension cell first, 6 hex digits a pair.
+        assert_eq(same, want, "no two cells alike, but the 8x8's '—' and '─'");
         f = f + 1;
     }
     return 0;
@@ -896,13 +901,147 @@ fn test_lib_unicode_builtin() {
     return 0;
 }
 
-# Byte-indexed reads of 0x20..0xFF are exactly 1.0.10's. The expected
-# FNV-1a values were computed from the 1.0.10 glyph sheet (sha256
-# b68ca4d9...), so a match means no byte-indexed consumer sees any change.
+# The value of one uppercase hex digit.
+fn _ti_hex(c) {
+    if (c >= 0x41) { return c - 0x37; }
+    return c - 0x30;
+}
+
+# How many of the four CGA 8x8 cells from `ch` differ from `want`: 16 hex
+# digits a cell, top row first, one space between cells.
+fn _ti_cga4(ch, want) {
+    var wrong = 0;
+    var i = 0;
+    while (i < 4) {
+        var same = 1;
+        var r = 0;
+        while (r < 8) {
+            var p = want + i * 17 + r * 2;
+            var v = _ti_hex(load8(p)) * 16 + _ti_hex(load8(p + 1));
+            if (kashi_glyph_row(KASHI_FONT_CGA_8X8, ch + i, r) != v) { same = 0; }
+            r = r + 1;
+        }
+        if (same == 0) { wrong = wrong + 1; }
+        i = i + 1;
+    }
+    return wrong;
+}
+
+# The CGA 8x8 high half is Linux's lib/fonts/font_8x8.c, byte for byte
+# (ADR 0007): a second copy, taken from that file and not from kashi's table.
+# From 0.5.2 to 1.3.1 86 of these cells were something else, and the only
+# checksum over them had been computed from kashi itself.
+fn test_cga_high_half() {
+    test_group("cga 8x8 high half == Linux font_8x8.c");
+    var bad = 0;
+    bad = bad + _ti_cga4(0x80, "7CC6C0C0C67C0C78 CC00CCCCCCCC7600 0C187CC6FEC07C00 7C82780C7CCC7600");
+    bad = bad + _ti_cga4(0x84, "C600780C7CCC7600 3018780C7CCC7600 3030780C7CCC7600 00007EC0C07E0C38");
+    bad = bad + _ti_cga4(0x88, "7C827CC6FEC07C00 C6007CC6FEC07C00 30187CC6FEC07C00 6600381818183C00");
+    bad = bad + _ti_cga4(0x8C, "7C82381818183C00 3018003818183C00 C6386CC6FEC6C600 386C7CC6FEC6C600");
+    bad = bad + _ti_cga4(0x90, "1830FEC0F8C0FE00 00007E187ED87E00 3E6CCCFECCCCCE00 7C827CC6C6C67C00");
+    bad = bad + _ti_cga4(0x94, "C6007CC6C6C67C00 30187CC6C6C67C00 788400CCCCCC7600 6030CCCCCCCC7600");
+    bad = bad + _ti_cga4(0x98, "C600C6C6C67E06FC C6386CC6C66C3800 C600C6C6C6C67C00 18187EC0C07E1818");
+    bad = bad + _ti_cga4(0x9C, "386C64F06066FC00 66663C7E187E1818 F8CCCCFAC6CFC6C7 0E1B183C18D87000");
+    bad = bad + _ti_cga4(0xA0, "1830780C7CCC7600 0C18003818183C00 0C187CC6C6C67C00 1830CCCCCCCC7600");
+    bad = bad + _ti_cga4(0xA4, "76DC00DC66666600 76DC00E6F6DECE00 3C6C6C3E007E0000 386C6C38007C0000");
+    bad = bad + _ti_cga4(0xA8, "1800181830633E00 000000FEC0C00000 000000FE06060000 63E66C7E3366CC0F");
+    bad = bad + _ti_cga4(0xAC, "63E66C7A366ADF06 180018183C3C1800 003366CC66330000 00CC663366CC0000");
+    bad = bad + _ti_cga4(0xB0, "2288228822882288 55AA55AA55AA55AA 77DD77DD77DD77DD 1818181818181818");
+    bad = bad + _ti_cga4(0xB4, "18181818F8181818 1818F818F8181818 36363636F6363636 00000000FE363636");
+    bad = bad + _ti_cga4(0xB8, "0000F818F8181818 3636F606F6363636 3636363636363636 0000FE06F6363636");
+    bad = bad + _ti_cga4(0xBC, "3636F606FE000000 36363636FE000000 1818F818F8000000 00000000F8181818");
+    bad = bad + _ti_cga4(0xC0, "181818181F000000 18181818FF000000 00000000FF181818 181818181F181818");
+    bad = bad + _ti_cga4(0xC4, "00000000FF000000 18181818FF181818 18181F181F181818 3636363637363636");
+    bad = bad + _ti_cga4(0xC8, "363637303F000000 00003F3037363636 3636F700FF000000 0000FF00F7363636");
+    bad = bad + _ti_cga4(0xCC, "3636373037363636 0000FF00FF000000 3636F700F7363636 1818FF00FF000000");
+    bad = bad + _ti_cga4(0xD0, "36363636FF000000 0000FF00FF181818 00000000FF363636 363636363F000000");
+    bad = bad + _ti_cga4(0xD4, "18181F181F000000 00001F181F181818 000000003F363636 36363636FF363636");
+    bad = bad + _ti_cga4(0xD8, "1818FF18FF181818 18181818F8000000 000000001F181818 FFFFFFFFFFFFFFFF");
+    bad = bad + _ti_cga4(0xDC, "00000000FFFFFFFF F0F0F0F0F0F0F0F0 0F0F0F0F0F0F0F0F FFFFFFFF00000000");
+    bad = bad + _ti_cga4(0xE0, "000076DCC8DC7600 78CCCCD8CCC6CC00 FEC6C0C0C0C0C000 0000FE6C6C6C6C00");
+    bad = bad + _ti_cga4(0xE4, "FEC6603060C6FE00 00007ED8D8D87000 0000666666667CC0 0076DC1818181800");
+    bad = bad + _ti_cga4(0xE8, "7E183C66663C187E 386CC6FEC66C3800 386CC6C66C6CEE00 0E180C3E66663C00");
+    bad = bad + _ti_cga4(0xEC, "00007EDBDB7E0000 060C7EDBDB7E60C0 1E30607E60301E00 007CC6C6C6C6C600");
+    bad = bad + _ti_cga4(0xF0, "00FE00FE00FE0000 18187E1818007E00 30180C1830007E00 0C1830180C007E00");
+    bad = bad + _ti_cga4(0xF4, "0E1B1B1818181818 1818181818D8D870 0018007E00180000 0076DC0076DC0000");
+    bad = bad + _ti_cga4(0xF8, "386C6C3800000000 0000001818000000 0000001800000000 0F0C0C0CEC6C3C1C");
+    bad = bad + _ti_cga4(0xFC, "6C36363636000000 780C18307C000000 00003C3C3C3C0000 0000000000000000");
+    assert_eq(bad, 0, "no cell of 0x80..0xFF differs");
+    return 0;
+}
+
+# The ink on one edge of a cell, one bit per row or column: 0 left, 1 right,
+# 2 top, 3 bottom. The right edge of the 9x16 is its ninth column.
+fn _ti_edge(font_id, ch, side) {
+    var h = kashi_font_height(font_id);
+    if (side == 2) { return kashi_glyph_row(font_id, ch, 0); }
+    if (side == 3) { return kashi_glyph_row(font_id, ch, h - 1); }
+    var e = 0;
+    var r = 0;
+    while (r < h) {
+        var bit = kashi_glyph_row(font_id, ch, r) >> 7;
+        if (side == 1) {
+            bit = kashi_glyph_row(font_id, ch, r) & 1;
+            if (kashi_font_stride(font_id) == 2) { bit = kashi_glyph_row_byte(font_id, ch, r, 1) >> 7; }
+        }
+        e = e * 2 + bit;
+        r = r + 1;
+    }
+    return e;
+}
+
+# The arms of box cell 0xB3 + i (0..39), from its Unicode name: four digits,
+# left, right, up, down; 0 none, 1 light, 2 double.
+fn _ti_arms(i) {
+    var s = "0011 1011 2011 1022 1002 2001 2022 0022 2002 2020";
+    if (i >= 10) { s = "1020 2010 1001 0110 1110 1101 0111 1100 1111 0211"; }
+    if (i >= 20) { s = "0122 0220 0202 2220 2202 0222 2200 2222 2210 1120"; }
+    if (i >= 30) { s = "2201 1102 0120 0210 0201 0102 1122 2211 1010 0101"; }
+    return s + i % 10 * 5;
+}
+
+# Box lines join: in each font an arm leaves the cell at the same pixels as
+# every other arm of its kind (light or double) along that axis, and a side
+# without an arm is blank.
+fn test_box_lines_join() {
+    test_group("box lines join");
+    var f = 0;
+    while (f < KASHI_RT_FONT_BASE) {
+        var bad = 0;
+        var i = 0;
+        while (i < 40) {
+            var side = 0;
+            while (side < 4) {
+                var kind = load8(_ti_arms(i) + side) - 0x30;
+                var want = 0;
+                # '─' '═' set the rows, '│' '║' the columns.
+                if (kind == 1) {
+                    if (side < 2) { want = _ti_edge(f, 0xC4, 0); } else { want = _ti_edge(f, 0xB3, 2); }
+                }
+                if (kind == 2) {
+                    if (side < 2) { want = _ti_edge(f, 0xCD, 0); } else { want = _ti_edge(f, 0xBA, 2); }
+                }
+                if (kind != 0) { if (want == 0) { bad = bad + 1; } }
+                if (_ti_edge(f, 0xB3 + i, side) != want) { bad = bad + 1; }
+                side = side + 1;
+            }
+            i = i + 1;
+        }
+        assert_eq(bad, 0, "no side of 0xB3..0xDA out of line");
+        f = f + 1;
+    }
+    return 0;
+}
+
+# Byte-indexed reads of 0x20..0xFF don't change. For the two VGA fonts the
+# expected FNV-1a values were computed from the 1.0.10 glyph sheet, so a match
+# means no byte-indexed consumer sees any change. The CGA font's was computed
+# from Linux's font_8x8.c (0x80..0xFF, corrected in 1.4.0) after the ASCII
+# half of that sheet.
 fn test_cp437_bytes_unchanged() {
-    test_group("cp437 bytes unchanged since 1.0.10");
+    test_group("cp437 bytes pinned");
     assert_eq(_ti_cp437_fnv(KASHI_FONT_VGA_8X16), 0xE5BC21886E563E88, "vga 8x16: 0x20..0xFF bytes == 1.0.10");
-    assert_eq(_ti_cp437_fnv(KASHI_FONT_CGA_8X8), 0x6BE5DCEF83C5D456, "cga 8x8: 0x20..0xFF bytes == 1.0.10");
+    assert_eq(_ti_cp437_fnv(KASHI_FONT_CGA_8X8), 0xAAFE7F8C1C0D0A8D, "cga 8x8: ASCII == 1.0.10, 0x80..0xFF == Linux");
     assert_eq(_ti_cp437_fnv(KASHI_FONT_VGA_9X16), 0x87C79BBB359687DA, "vga 9x16: 0x20..0xFF bytes == 1.0.10");
     return 0;
 }
@@ -1208,6 +1347,8 @@ fn main() {
     test_ext_glyphs();
     test_ext_bounds();
     test_lib_unicode_builtin();
+    test_cga_high_half();
+    test_box_lines_join();
     test_cp437_bytes_unchanged();
     # The file fixtures go under build/ (the tree's gitignored output dir);
     # a fresh checkout may not have it yet. -EEXIST is fine.

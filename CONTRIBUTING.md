@@ -76,8 +76,8 @@ the library face.
   harness (`tests/kashi.fcyr`) enforces this.
 - **Glyph bytes are load-bearing.** The built-in tables must stay
   byte-for-byte identical to what the agnos kernel renders. If you change a
-  glyph, update the corresponding fidelity assertions in `src/test.cyr` AND
-  the whole-table pin: `cyrius build docs/examples/glyph_sheet.cyr
+  glyph, update the corresponding fidelity assertions in `src/test.cyr` and
+  the second copies and checksums in `tests/kashi.tcyr`, AND the whole-table pin: `cyrius build docs/examples/glyph_sheet.cyr
   build/glyph_sheet && ./build/glyph_sheet | sha256sum` →
   `docs/examples/glyph_sheet.sha256`, in the same change, with the reason in
   `CHANGELOG.md`. CI compares the sheet against the pin on every push.

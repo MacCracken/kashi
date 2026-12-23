@@ -7,16 +7,18 @@ surface was moving; **as of 1.0.0 the public API is frozen** (see
 
 ## [Unreleased]
 
-## [1.4.0] - 2026-12-23 — 135 more codepoints drawn
+## [1.4.0] - 2026-12-23 — 135 more codepoints drawn, and the 8×8 font corrected
 
 Minor. The built-in fonts gain 44 glyphs, and `kashi_cp437_from_unicode`
 answers for 135 codepoints that used to come back as `0`
 ([ADR 0013](docs/adr/0013-pictures-marks-and-aliases.md)).
 - **What draws now:** ☺ ♥ • ♪ ► ↑ → § and the rest of CP437's pictures; — –
   − × ‘ ’ “ ” ● ✓ ✗ ⚠ ³; and heavy, dashed and rounded boxes, as light ones.
+- **What was wrong:** 86 glyphs of the 8×8 font's high half, which no consumer
+  draws (see *Fixed*).
 - **Compatibility.** No symbol or signature changed, and nothing that drew
-  before draws differently. A program that expects one of the new codepoints
-  to be blank sees a change (see *For consumers*).
+  before draws differently, but for those 86. A program that expects one of
+  the new codepoints to be blank sees a change (see *For consumers*).
 - **Toolchain** unchanged (cyrius 6.7.24).
 
 ### Added
@@ -43,17 +45,33 @@ answers for 135 codepoints that used to come back as `0`
   accessors return their rows.
 - **361 codepoints map** instead of 226. No codepoint past ASCII answers a
   printable ASCII cell: '’' has a glyph of its own, not that of `'`.
-- **The glyph-sheet pin** is `b71bd8d8…` (was `5544d63f…`), because the sheet
-  has 132 more lines. The 678 lines it had before still hash to `5544d63f…`,
-  and the CP437 cells alone to `b68ca4d9…`, the 1.0.x pin.
+- **The glyph-sheet pin** is `f4f1a6a3…` (was `5544d63f…`), because the sheet
+  has 132 more lines and the 86 corrected glyphs. Of the 678 lines it had
+  before, those 86 are the only ones that changed.
 - **`kashi_font_init` derives the 9×16 font with one flat loop** instead of a
   nested one, which wins back part of what the new glyphs cost.
+
+### Fixed
+
+- **The 8×8 font's high half is Linux's `font_8x8.c`**, as ADR 0007 and 0.5.2's
+  entry say. 86 of its 128 glyphs were not
+  ([issue](docs/development/issues/archived/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)):
+  - '≤' was drawn as '≥', 'ä' read as 'ë', and 'Ü' was a plain 'U';
+  - '─', '┬' and '┐' sat one row above '┌', '└' and '┘', and '┤' one below, so
+    every single-line box had a one-pixel step, and '─┤' a gap. All single
+    lines are on row 4 now;
+  - double lines were off too: '╝' and '╣' a row high, and every double vertical
+    but that of '╔' a column to the left.
+- **This changes frozen bytes.** `core.md` freezes the glyphs of `0x20..0xFF`.
+  It is an exception, made because the font was never what its documentation
+  said and no known program draws with it (ADR 0007, amendment). The 8×16 and
+  the 9×16 are byte for byte what they were.
 
 ### Security
 
 - **Audit** ([`docs/audit/2026-12-23-audit-1.4.0.md`](docs/audit/2026-12-23-audit-1.4.0.md))
-  of what 1.4.0 adds to the core. No bug in the shipped code; the parsers and
-  loaders are unchanged.
+  of what 1.4.0 adds to the core. No bug in the code; it also found the 8×8's
+  86 wrong glyphs (see *Fixed*). The parsers and loaders are unchanged.
 - **`_kashi_derive9` refuses a range outside the storage**, like the packers
   beside it. `kashi_font_init` never passed one, but one cell too many in a
   later edit would have written over the variables a consumer declares after
@@ -61,7 +79,18 @@ answers for 135 codepoints that used to come back as `0`
 
 ### Cost (nine interleaved rounds against 1.3.1, medians, `CYRIUS_DCE=1`)
 
-@@BENCH@@
+- **`kashi_font_init`: 15.1 → 17.2 µs** (+14 %), for 44 more glyphs in each of
+  the three fonts.
+- **Lookup, `kashi_cp437_from_unicode`:**
+  - ASCII 3.2 ns and the CP437 high half 15.5 → 15.7 ns, as before;
+  - '—' 4.7 ns (it answered `0` after 17.7 ns);
+  - an alias 20.5 ns and a codepoint with no glyph 20.9 ns (both were a miss of
+    16.7 ns).
+- **Drawing and loading** are unchanged: a row 3.8 ns, every load within 2 %.
+  `kashi_glyph_ptr` reads 3.0 ns against 2.7 with the same source.
+- **Memory:** 2,464 B more for the glyph tables. **Code:** 5,240 B more in a
+  program that links only the core. The library is 145,376 B (was 137,184) and
+  the demo 37,560 B (was 33,464).
 
 ### For consumers
 
@@ -84,6 +113,8 @@ answers for 135 codepoints that used to come back as `0`
   676,056 B). `KASHI_REF` in `scripts/build.sh`, `test.sh` and `bench.sh` says
   1.3.0, so a clone build draws the old font until it moves.
 - **crab, jalwa and puka** need no change.
+- **A program that keeps a checksum of the 8×8 font** needs a new one. None is
+  known. In that font '—' (new) and '─' are the same picture.
 - **A program that asks a user to approve text** should not rely on the map.
   '’', '–' and '−' now appear where agnos drew '�', aethersafha a blank and
   dhancha '?'. '−' is 1 pixel from '-' and '’' 1 or 2 from `'`, so a reader
@@ -93,12 +124,17 @@ answers for 135 codepoints that used to come back as `0`
 
 ### Tests
 
-- **1,831 assertions** (was 1,785), in ten files.
+- **1,835 assertions** (was 1,785), in ten files.
 - **The whole map is checked against a table of its own** in
   `tests/kashi.tcyr` over U+0000..U+10FFFF, and against a checksum computed
   from published tables rather than from kashi, before and after init.
 - **The glyphs:** every row of the 44 new cells in both fonts against a second
-  copy; no new glyph equals any other glyph of its font; the 9×16's column 9.
+  copy; no new glyph equals any other glyph of its font, but the 8×8's '—'; the
+  9×16's column 9.
+- **The 8×8's high half** against a second copy taken from the Linux file. The
+  old checksum had been computed from kashi, so it couldn't see the 86.
+- **Box lines meet**, in all three fonts: every arm of the 40 box glyphs leaves
+  its cell where the others of its kind do.
 - **Outside the suite,** the map was compared with one built from Python's
   `cp437` codec, the Unicode Consortium's `IBMGRAPH.TXT` and Unicode's
   character names, and the pictures with a fresh download of Linux's files.
@@ -121,14 +157,14 @@ answers for 135 codepoints that used to come back as `0`
 
 - **New:** ADR 0013, and tables of the extension block and the aliases in
   [`core.md`](docs/api/core.md#the-extension-block).
-- **Found and filed, not fixed:** the 8×8 font's high half is not Linux's
-  `font_8x8.c`, as ADR 0007 and 0.5.2's entry say. 86 of its 128 glyphs
-  differ, some of them wrong
-  ([issue](docs/development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)).
-  No consumer draws that font.
-- **Corrected:** every page and source comment that names that font's source;
-  ADR 0011, where the agnos console is no longer byte-indexed (it maps Unicode
-  since agnos 1.57.18); and agnos took kashi at its 1.37.5, not at 1.38.0 as
+- **Where the glyphs come from.** The pages and source comments no longer call
+  the 8×16, the 8×8's high half and CP437's pictures public-domain IBM ROM
+  data. The Linux files they come from carry GPL-2.0 and say neither. ADR
+  0004's amendment says what kashi's licence rests on for these glyphs. Older
+  entries here keep the claim as it was written
+  ([issue](docs/development/issues/archived/2026-12-23-glyph-bytes-called-public-domain-without-a-source.md)).
+- **Corrected:** ADR 0011, where the agnos console is no longer byte-indexed
+  (it maps Unicode since agnos 1.57.18); and agnos took kashi at its 1.37.5, not at 1.38.0 as
   several pages and older entries here say.
 - **Every page checked against the code** by compiling its snippets and running
   its commands. The corrections that matter to a reader:

@@ -18,8 +18,8 @@ The freestanding core carries three built-in fonts, addressable by id:
 
 | Constant | Value | Font |
 |---|---|---|
-| `KASHI_FONT_VGA_8X16` | `0` | IBM VGA BIOS 8×16 ROM font: 224 CP437 glyphs + the 46 extension cells. PD source = Linux's `font_8x16.c`, except '…', '�' and the 13 marks, which are drawn for kashi. |
-| `KASHI_FONT_CGA_8X8` | `1` | Hand-drawn AGNOS-original 8×8 ASCII low half (`0x20..0x7F`) + a high half (`0x80..0xFF`) meant to be Linux's PD `font_8x8.c`, 86 cells of which are not ([issue](../development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)). 224 CP437 glyphs + the 46 extension cells. |
+| `KASHI_FONT_VGA_8X16` | `0` | VGA-style 8×16: 224 CP437 glyphs + the 46 extension cells. The bytes are those of Linux's `font_8x16.c` ([ADR 0004](../adr/0004-cp437-glyph-range.md), amendment), except '…', '�' and the 13 marks, which are drawn for kashi. |
+| `KASHI_FONT_CGA_8X8` | `1` | Hand-drawn AGNOS-original 8×8 ASCII low half (`0x20..0x7F`) + Linux's `font_8x8.c` high half (`0x80..0xFF`; 86 cells were something else until 1.4.0, [ADR 0007](../adr/0007-cga-high-half-from-linux-pd.md)). 224 CP437 glyphs + the 46 extension cells. |
 | `KASHI_FONT_VGA_9X16` | `2` | VGA 9×16 derived at init from `KASHI_FONT_VGA_8X16` + the VGA col-9 replication rule for `0xC0..0xDF` ([ADR 0006](../adr/0006-vga-9x16-derived-builtin.md)). No new byte tables; computed at boot. |
 
 All three cover the CP437 cells `0x20..0xFF` (printable ASCII +
@@ -46,7 +46,7 @@ exists. Treat the extension cell numbers as kashi-internal: get them from
 don't spell `0x100`.
 
 The **bytes** `0x01..0x1F` have no glyph. A console reads them as control
-characters; IBM's pictures for them are reachable by codepoint only.
+characters; code page 437's pictures for them are reachable by codepoint only.
 
 ## Cell range constants
 
@@ -87,7 +87,7 @@ reset and refilled), so a reader racing a *re*-init never sees a wrong
 value. The *first* call must finish before another CPU reads — kashi
 has no synchronisation of its own.
 
-**Cost**: ~@@INIT@@ µs per call warm (1.4.0, cyrius 6.7.24), and more for the
+**Cost**: ~17 µs per call warm (1.4.0, cyrius 6.7.24), and more for the
 process's first call, with cold caches (`font_init` in
 [`docs/benchmarks.md`](../benchmarks.md)). It is boot work: a consumer
 that calls it on every draw pays that per draw — check
@@ -283,7 +283,7 @@ var ell = kashi_cp437_from_unicode(0x2026);
 | Cells | Codepoints, in cell order |
 |---|---|
 | `0x100..0x101` | U+2026 '…', U+FFFD '�' |
-| `0x102..0x120` | CP437's pictures, as the IBM ROM draws the bytes `0x01..0x1F`: U+263A ☺, U+263B ☻, U+2665 ♥, U+2666 ♦, U+2663 ♣, U+2660 ♠, U+2022 •, U+25D8 ◘, U+25CB ○, U+25D9 ◙, U+2642 ♂, U+2640 ♀, U+266A ♪, U+266B ♫, U+263C ☼, U+25BA ►, U+25C4 ◄, U+2195 ↕, U+203C ‼, U+00B6 ¶, U+00A7 §, U+25AC ▬, U+21A8 ↨, U+2191 ↑, U+2193 ↓, U+2192 →, U+2190 ←, U+221F ∟, U+2194 ↔, U+25B2 ▲, U+25BC ▼ |
+| `0x102..0x120` | CP437's pictures for the bytes `0x01..0x1F`: U+263A ☺, U+263B ☻, U+2665 ♥, U+2666 ♦, U+2663 ♣, U+2660 ♠, U+2022 •, U+25D8 ◘, U+25CB ○, U+25D9 ◙, U+2642 ♂, U+2640 ♀, U+266A ♪, U+266B ♫, U+263C ☼, U+25BA ►, U+25C4 ◄, U+2195 ↕, U+203C ‼, U+00B6 ¶, U+00A7 §, U+25AC ▬, U+21A8 ↨, U+2191 ↑, U+2193 ↓, U+2192 →, U+2190 ←, U+221F ∟, U+2194 ↔, U+25B2 ▲, U+25BC ▼ |
 | `0x121..0x12D` | U+2014 —, U+2013 –, U+2212 −, U+00D7 ×, U+2018 ‘, U+2019 ’, U+201C “, U+201D ”, U+25CF ●, U+2713 ✓, U+2717 ✗, U+26A0 ⚠, U+00B3 ³ |
 
 #### Aliases
@@ -299,10 +299,10 @@ var ell = kashi_cp437_from_unicode(0x2026);
 An alias may get a glyph of its own in a later minor. Its answer then changes
 from the shared cell to the new one.
 
-**Performance**: ~@@ASCII@@ ns for ASCII. A high-half codepoint costs more by
+**Performance**: ~3 ns for ASCII. A high-half codepoint costs more by
 how deep the binary search goes: 1 – 8 probes over the 128-entry index,
-~@@HIGH@@ ns for the bench's 6-probe hit. '—' takes ~@@EXT@@ ns, a rounded
-corner ~@@ALIAS@@ ns, and a codepoint with no glyph ~@@NONE@@ ns, or less past
+~16 ns for the bench's 6-probe hit. '—' takes ~5 ns, a rounded
+corner ~21 ns, and a codepoint with no glyph ~21 ns, or less past
 U+25A0 (CJK, emoji), where nothing is searched (1.4.0 on cyrius 6.7.24) — see [`docs/benchmarks.md`](../benchmarks.md). Once per glyph, not
 per row.
 The search is bounded by the index's 128 slots whatever the count global
@@ -383,7 +383,9 @@ agnos kernel's load-bearing dependency. Specifically:
   cell. A codepoint that answers `0` may gain a glyph in a minor, and an
   alias may move to a glyph of its own.
 - **Glyph bytes for `0x20..0xFF`** are frozen (the glyph-sheet pin's
-  first 672 lines).
+  first 672 lines). One exception was made, in 1.4.0: 86 cells of the CGA
+  8×8 were not the glyphs documented here, and were corrected
+  ([ADR 0007](../adr/0007-cga-high-half-from-linux-pd.md), amendment).
 - **Byte order in glyph rows** (bit 7 = leftmost pixel) is frozen.
 
 The core's internal helpers carry the `_kashi_` prefix like the library

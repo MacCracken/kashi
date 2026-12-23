@@ -45,7 +45,57 @@ few times and take the steady-state figure; sub-microsecond ops use a
 ≥1e6-iteration batch to amortize `clock_gettime` overhead (see the
 `tests/kashi.bcyr` header).
 
-## Current — 1.3.1 (2026-12-23, cyrius 6.7.24)
+## Current — 1.4.0 (2026-12-23, cyrius 6.7.24)
+
+Host: AMD Ryzen 7 5800H, x86_64 Linux (load average 3.0 to 2.8, falling). Two
+binaries, both built `CYRIUS_DCE=1` on 6.7.24 from the 1.4.0
+`tests/kashi.bcyr`: **1.3.1** (the tag's source) and **1.4.0**. Nine
+interleaved rounds; the table gives the median of the per-op means. 1.3.1's own
+figures came out up to 8 % above the ones recorded for it below.
+
+| Benchmark | 1.3.1 | 1.4.0 | Δ | iters |
+|---|---|---|---|---|
+| `glyph_row` | 3.9 ns | **3.8 ns** | −3 % | 1,000,000 |
+| `glyph_ptr` | 2.7 ns | **3.0 ns** | +9 % | 1,000,000 |
+| `scan_vga_8x16` | 13.3 µs | **13.8 µs** | +4 % | 10,000 |
+| `font_row_builtin` | 8.0 ns | **8.0 ns** | 0 % | 1,000,000 |
+| `font_row_runtime` | 17.3 ns | **17.4 ns** | +1 % | 1,000,000 |
+| `font_row_runtime_cp` | 26.9 ns | **27.3 ns** | +2 % | 1,000,000 |
+| `cp437_from_unicode_ascii` | 3.2 ns | **3.2 ns** | 0 % | 1,000,000 |
+| `cp437_from_unicode_high` | 15.5 ns | **15.7 ns** | +1 % | 1,000,000 |
+| `cp437_from_unicode_ext` | 17.7 ns | **4.7 ns** | −73 % | 1,000,000 |
+| `cp437_from_unicode_alias` | 16.7 ns | **20.5 ns** | +22 % | 1,000,000 |
+| `cp437_from_unicode_none` | 16.7 ns | **20.9 ns** | +25 % | 1,000,000 |
+| `font_row_builtin_cp` | 20.1 ns | **19.8 ns** | −1 % | 1,000,000 |
+| `font_init` | 15.1 µs | **17.2 µs** | +14 % | 10,000 |
+| `load_psf2_512` | 30.6 µs | **30.0 µs** | −2 % | 500 |
+| `load_psf2_rev_4096` | 366 µs | **362 µs** | −1 % | 20 |
+| `load_bdf_256` | 151 µs | **152 µs** | +1 % | 200 |
+| `load_pcf_256` | 22.5 µs | **22.6 µs** | +1 % | 500 |
+| `glyph_draw_ptr_rt` | 39.5 ns | **39.0 ns** | −1 % | 200,000 |
+| `glyph_draw_row_rt` | 505.0 ns | **506.0 ns** | 0 % | 50,000 |
+| `seq_glyph_512` | 94.2 ns | **94.0 ns** | 0 % | 200,000 |
+| `load_pcf_bmp` | 222 µs | **222 µs** | 0 % | 100 |
+
+- **`font_init` +2.1 µs (+14 %).** 88 more glyphs to pack, 44 in each 8-wide
+  font, and 44 more to derive for the 9×16.
+- **'—' is faster than it was as a miss** (17.7 → 4.7 ns): its range skips the
+  search. In 1.3.1 it answered `0`, so that row compares a glyph with no glyph.
+- **An alias, or a codepoint below U+25A1 with no glyph, costs ~4 ns more**: the
+  search misses first, as before, and the new compares follow.
+- **ASCII and the CP437 high half** cost what they did.
+- **`glyph_ptr` +0.3 ns and `scan_vga_8x16` +4 %.** The accessors' source did not
+  change but for the value of one bound, so this is most likely code placement.
+- **Loading** did not change: every row is within 2 %.
+
+**Sizes** (x86_64, cyrius 6.7.24):
+
+| Binary | 1.3.1 | 1.4.0 |
+|---|---|---|
+| library, `build/kashi` | 137,184 B | **145,376 B** |
+| demo, DCE | 33,464 B | **37,560 B** |
+
+## Previous — 1.3.1 (2026-12-23, cyrius 6.7.24)
 
 Host: AMD Ryzen 7 5800H, x86_64 Linux (load average falling from 3.0 to 2.3,
 no other heavy process). Three binaries, all built `CYRIUS_DCE=1` from the
@@ -98,7 +148,7 @@ Nine interleaved rounds; the table gives the median of the per-op means.
 | library, `build/kashi` | 204,088 B | 162,496 B | **137,184 B** |
 | demo, DCE | 56,840 B | 33,456 B | **33,464 B** |
 
-## Previous — 1.3.0 (2026-10-30, cyrius 6.7.18)
+## Earlier — 1.3.0 (2026-10-30, cyrius 6.7.18)
 
 Host: AMD Ryzen 7 5800H, x86_64 Linux (load average ~0.2). Two binaries,
 both built `CYRIUS_DCE=1` on 6.7.18 from the same 1.3.0 `tests/kashi.bcyr`:
@@ -335,6 +385,8 @@ noise — only structural shifts are called out below.
 | 1.3.0 (re-run 2026-12-23) | 18 | 7 | 59,038 | 23 | 45 | 60 |
 | 1.3.0 on 6.7.24 (2026-12-23) | 10 | 3 | 34,531 | 13 | 27 | 42 |
 | **1.3.1** (2026-12-23, 6.7.24) | 4 | 3 | 12,561 | 8 | 16 | 25 |
+| 1.3.1 (re-run 2026-12-23) | 4 | 3 | 13,280 | 8 | 17 | 27 |
+| **1.4.0** (2026-12-23, 6.7.24) | 4 | 3 | 13,833 | 8 | 17 | 27 |
 
 > The 0.7.x cuts (BDF, PCF, sidecar tables) added parsers / load paths
 > but **did not touch the hot accessors**, so they aren't separately
@@ -356,9 +408,10 @@ noise — only structural shifts are called out below.
 > the same in all three. The 2026-10-29 rows are three interleaved
 > sessions: `1.1.1-on-6.6.20` with `1.2.0`, then `1.2.0-on-6.7.9` with
 > `1.2.1`, then `1.2.1-rerun` with `1.2.2`. Compare within a pair; the
-> later pairs ran ~3 % lower across the board. The three 2026-12-23 rows are
-> one interleaved session too (CSV versions `1.3.0-rerun`,
-> `1.3.0-on-6.7.24`, `1.3.1`).
+> later pairs ran ~3 % lower across the board. The first three 2026-12-23
+> rows are one interleaved session too (CSV versions `1.3.0-rerun`,
+> `1.3.0-on-6.7.24`, `1.3.1`); the last two are another (`1.3.1-rerun`,
+> `1.4.0`).
 
 ## Structural shifts called out
 

@@ -145,4 +145,5 @@ and 1.4.0's covers what it added to the core.) The audit trail to date:
 - **`docs/audit/2026-12-23-audit-1.4.0.md`** — 1.4.0 P(-1) pass over what
   1.4.0 added to the core. No parser or loader changed. 0 exploitable. One
   internal helper wrote a range of cells without checking it, and eight
-  faults the tests could not see were closed.
+  faults the tests could not see were closed. 86 wrong glyphs in the 8×8 font
+  were corrected.

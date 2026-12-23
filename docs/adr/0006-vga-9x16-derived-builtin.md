@@ -1,6 +1,6 @@
 # 0006 — VGA 9×16 derived built-in (col-9 replication rule)
 
-**Status**: Accepted (extended by [ADR 0011](0011-unicode-to-cp437-and-extension-glyphs.md): since 1.1.0 the derivation also covers the extension cells. Its storage is described in [architecture note 001](../architecture/001-module-scope-var-array-byte-addressing.md). The sizes and loop counts below are as decided.)
+**Status**: Accepted (extended by [ADR 0011](0011-unicode-to-cp437-and-extension-glyphs.md): since 1.1.0 the derivation also covers the extension cells. Its storage is described in [architecture note 001](../architecture/001-module-scope-var-array-byte-addressing.md). The sizes and loop counts below are as decided. Where it says "PD source", see [ADR 0004](0004-cp437-glyph-range.md)'s amendment.)
 **Date**: 2026-05-27
 **Refines / extends**: [ADR 0001](0001-freestanding-font-data-core.md)
 (adds a third freestanding built-in font),

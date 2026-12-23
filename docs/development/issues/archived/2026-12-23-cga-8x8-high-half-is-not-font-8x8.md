@@ -1,11 +1,11 @@
-# The CGA 8×8 high half is not Linux's `font_8x8.c`: 86 of 128 glyphs differ, and box lines don't join
+# The CGA 8×8 high half is not Linux's `font_8x8.c`: 86 of 128 glyphs differ, and box lines don't join — RESOLVED (1.4.0; ARCHIVED — fixed)
 
-**Status:** Open, and waits for a decision (below). Found 2026-12-23 while adding the 1.4.0 pictures from the same
-Linux file. Not fixed in 1.4.0.
+**Status:** ✅ **RESOLVED in kashi 1.4.0** (2026-12-23) — see *Resolution* at the end. Found 2026-12-23 while adding the
+1.4.0 pictures from the same Linux file. The text above *Resolution* describes the font as it was through 1.3.1.
 **Severity:** Low. Wrong pictures, no memory-safety side. Nothing in the stack draws with this font today (checked
-2026-12-23: agnos, aethersafha, dhancha, crab, jalwa, puka, thoth all use the 8×16 or the 9×16).
+2026-12-23: agnos, aethersafha, dhancha, crab, jalwa, puka, thoth all use the 8×16).
 **Affects:** `KASHI_FONT_CGA_8X8`, cells `0x80..0xFF`, since 0.5.2 (commit `2e5ecc4`,
-[ADR 0007](../../adr/0007-cga-high-half-from-linux-pd.md)). The other two fonts are right: the 8×16 high half is
+[ADR 0007](../../../adr/0007-cga-high-half-from-linux-pd.md)). The other two fonts are right: the 8×16 high half is
 Linux's `font_8x16.c` byte for byte, all 128 cells.
 
 ## Summary
@@ -152,3 +152,17 @@ Eight rows per glyph, top row first, bit 7 leftmost, in the form `kashi_fset8` t
 | `0xF3` | ≤ | `180C0C18306000FC` | `0C1830180C007E00` |
 | `0xF5` | ⌡ | `18181818D8D8D870` | `1818181818D8D870` |
 | `0xF6` | ÷ | `18180018187E0000` | `0018007E00180000` |
+
+## Resolution (1.4.0)
+
+The maintainer chose option 1, inside 1.4.0. All 86 cells now hold the *Linux* column above.
+- **Source.** The values were taken again from a fresh `font_8x8.c`; v3.10, v6.12 and master agree in all 256 glyphs.
+  All 86 also appear, for the same character, in one of kbd's 8×8 console fonts ('æ' `0x91` only in `cp857.08`, which
+  has no Unicode table).
+- **Tests** (`tests/kashi.tcyr`). "cga 8x8 high half" compares all 128 cells with a second copy taken from the Linux
+  file. "box lines join" checks, in all three fonts, that every arm of the 40 box cells leaves its cell where the others
+  of its kind do. The old bytes fail both. The checksum of `0x20..0xFF` now takes `0x80..0xFF` from the Linux file.
+- **Nothing else moved.** Of the 678 lines of 1.3.1's glyph sheet, exactly these 86 changed.
+- **'—' and '─'** share a picture in this font, as step 4 says.
+- **The freeze** on the bytes of `0x20..0xFF` stands. This is an exception to it, recorded in the CHANGELOG and in
+  ADR 0007's amendment.

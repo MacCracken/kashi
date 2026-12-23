@@ -35,6 +35,8 @@ are not counted.)
 Three things limit the answer:
 
 - **The freeze.** Bytes `0x20..0xFF` draw what they always did, and extension cells keep their glyphs once released.
+  (1.4.0 also corrects 86 cells of the 8×8, a decision of its own: [ADR 0007](0007-cga-high-half-from-linux-pd.md),
+  amendment.)
 - **The freestanding boundary** (ADR 0001): constants and compares, no include, no heap.
 - **Approval prompts.** Some programs draw a command and ask the user to approve it. If kashi answered '’' with the
   cell of `'`, or '−' with that of '-', two different commands would be drawn with exactly the same pixels.
@@ -110,7 +112,8 @@ row  U+201D    U+25CF    U+2713    U+2717    U+26A0    U+00B3
 ```
 
 - The 9×16 font derives from the 8×16 as before, with column 9 blank.
-- Each glyph differs from every other one in its font, but not always by much: '−' is 1 pixel from '-', '’' is 1 or 2
+- Each new glyph differs from every other one in its font, with one exception: in the 8×8, '—' is the same full line on
+  row 4 as '─'. The difference is not always large: '−' is 1 pixel from '-', '’' is 1 or 2
   from `'`, and '–' is '-' one pixel narrower and one row lower. At normal size they look the same unless they stand
   side by side. The ASCII cells leave no room for more: '-' is already seven pixels wide, and `'` already has a comma's
   tail. Other drawings were tried and were no clearer. ('─' was already 1 pixel from '-' in the 8×16.)
@@ -134,9 +137,7 @@ row  U+201D    U+25CF    U+2713    U+2717    U+26A0    U+00B3
 - **Heavy lines become light, not double.** The console world leans the other way: 61 of kbd's fonts share one glyph
   between '━' and '═', and the header of `cp437.uni` says thick lines "probably should be replaced with double-line
   ones". But 28 of the 46 joints that mix heavy and light arms have no single/double counterpart in CP437. Double
-  would leave those blank or make lines that don't meet. With light every box closes in the 8×16 and the 9×16. In
-  the 8×8 it closes only as well as that font's own light lines do
-  ([issue](../development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)). thoth's own table does the same.
+  would leave those blank or make lines that don't meet. With light every box closes. thoth's own table does the same.
 - **Diagonals and half lines** (U+2571..U+257B) have no cell to stand for them and stay `0`.
 
 ### 3. The lookup
@@ -154,8 +155,8 @@ row  U+201D    U+25CF    U+2713    U+2717    U+26A0    U+00B3
 
 - **Positive** — one tested table instead of private ones, and the agnos console draws '—', '→' and '✓' where it drew
   '�'.
-- **Positive** — nothing that drew before draws differently: the sheet's first 672 lines still hash to `b68ca4d9…`, and
-  with the lines of `0x100` and `0x101` added they hash to 1.1.0's `5544d63f…`.
+- **Positive** — the new cells and aliases change nothing that drew before: of the 678 lines of 1.3.1's glyph sheet, only the
+  86 cells ADR 0007's amendment corrects are different.
 - **Negative** — every program that links the core gets 2,464 B more storage and 5,240 B more code. agnos keeps 7,712 B
   less headroom under its image ceiling (683,768 → 676,056 B). Sizes and times are in [`docs/benchmarks.md`](../benchmarks.md).
 - **Negative** — a codepoint that has no glyph costs more to look up, since it is compared with the new list first. So

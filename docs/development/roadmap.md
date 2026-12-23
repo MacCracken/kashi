@@ -41,11 +41,6 @@ appended after `KASHI_EXT_LAST` the same way. Candidates:
 **Trigger:** a consumer shows a blank cell, '?' or '�' for a codepoint it
 actually draws.
 
-**Waiting for a decision, not a trigger:** the 8×8 font's high half is not the
-Linux table its documentation names
-([issue](issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)). Correcting
-it changes frozen glyph bytes that no consumer draws.
-
 ## 1.5.x — Loader breadth (when a font a consumer needs won't load)
 
 - **BDF lenient-BBX.** Accept per-glyph BBX variation by padding into the

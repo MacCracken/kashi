@@ -27,7 +27,7 @@ type: state
 > matches the scope.
 
 This is a **ledger**, not a one-time audit. Rewrite it in place as docs
-change. With 52 files in scope (43 under `docs/`), it is kept as **tier
+change. With 54 files in scope (45 under `docs/`), it is kept as **tier
 roll-ups**, the agnosticos pattern past ~30 files. It has one row per
 tier, and per-file notes only where a file needs its own attention.
 
@@ -49,11 +49,11 @@ later.
 
 | Bucket | Files | Which |
 |---|---|---|
-| ✅ **Fresh** | 51 | Everything in scope but the two evergreen files |
+| ✅ **Fresh** | 52 | Everything in scope but the two evergreen files |
 | 🟡 **Stale** | 0 | — |
 | 🔵 **Evergreen** | 2 | `CODE_OF_CONDUCT.md`, `LICENSE` |
 | 📦 **Archive** | 0 | — |
-| ❓ **Open question** | 0 | — (no document waits; the 8×8 glyphs do, see *Open items*) |
+| ❓ **Open question** | 0 | — |
 
 ## Tiers
 
@@ -63,7 +63,7 @@ later.
 | **`docs/api/`** | 7: `README`, `core`, `loading`, `accessors`, `attach`, `parsers`, `codes` | ✅ | 2026-12-23 (1.4.0) | Any change to a public function, constant, result or cost. Last count: 44 public functions + 2 internal packers in `src/`, 21 enum groups, every signature matching `src/` (re-checked 2026-12-23). |
 | **`docs/adr/`** | 15: `README`, `template`, 0001 – 0013 | ✅ | 2026-12-23 (0013 new; notes on 0001, 0004, 0006, 0007, 0011) | A new decision gets a new ADR and an index line; a decision changed later gets a status-line pointer, not a rewrite. |
 | **`docs/architecture/`** | 2: `README`, `001` (module-scope buffer sizing) | ✅ | 2026-12-23 | A change to glyph storage, globals layout, or what array sizes the oldest consumer pin accepts. |
-| **`docs/development/`** | 5: `roadmap`, `state`, 3 issues (1 open; 2 resolved, in `issues/archived/`) | ✅ | 2026-12-23 | `state.md` every release. `roadmap.md` when a milestone ships or a trigger arrives (it stays forward-facing). An issue gets a Resolution section when fixed and moves to `issues/archived/`. |
+| **`docs/development/`** | 6: `roadmap`, `state`, 4 issues (all resolved, in `issues/archived/`) | ✅ | 2026-12-23 | `state.md` every release. `roadmap.md` when a milestone ships or a trigger arrives (it stays forward-facing). An issue gets a Resolution section when fixed and moves to `issues/archived/`. |
 | **`docs/guides/` + `docs/examples/`** | 4 guides + `glyph_sheet.cyr` / `.sha256` | ✅ | 2026-12-23 | A guide when its loader's behaviour or the consumer snippets change. The glyph-sheet pin only with a deliberate glyph change (CHANGELOG says why). |
 | **`docs/audit/`** | 6 audit records (2026-05-27, 2026-05-28, 0.8.0, 2026-10-30, 2026-12-23, 1.4.0) | ✅ | 2026-12-23 | A new record per P(-1) pass. Older records get forward notes, never edits to their findings. |
 | **Benchmarks** | `benchmarks.md`, `benchmarks/history.csv` | ✅ | 2026-12-23 | Every release: CSV rows from an interleaved A/B, then *Current* and the trend table. |
@@ -89,8 +89,9 @@ later.
   gnu.org. Last re-read 2026-10-29.
 - **`CHANGELOG.md`** is history. It is graded only for its newest entry and
   for the `[Unreleased]` section.
-- **`docs/examples/glyph_sheet.cyr`**: 810 lines hashing to `b71bd8d8…`;
-  `head -672` still hashes to the 1.0.x pin `b68ca4d9…`, as its header says.
+- **`docs/examples/glyph_sheet.cyr`**: 810 lines hashing to `f4f1a6a3…`. Its
+  header gives the hash of the CP437 lines, with and without the 8×8's high
+  half (`b31dc104…`, `b2dd4511…`).
 
 ## Refresh triggers
 
@@ -110,12 +111,7 @@ goes stale.
 
 ## Open items
 
-- **ADR 0007** says the 8×8 high half is Linux's `font_8x8.c`; 86 of its 128
-  cells are not. Its status line says so, and so does every page that names
-  the font's source. Which side is
-  corrected is the maintainer's decision
-  ([issue](development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)).
-- None else for the docs themselves. Roadmap work that will touch them
+- None for the docs themselves. Roadmap work that will touch them
   (`development/roadmap.md`): the 1.4.x / 1.5.x milestones and the *1.x.x*
   list, when their triggers arrive.
 

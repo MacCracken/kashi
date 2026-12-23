@@ -1,6 +1,6 @@
-# 0007 — CGA 8×8 high half from Linux's public-domain `font_8x8.c`
+# 0007 — CGA 8×8 high half from Linux's `font_8x8.c`
 
-**Status**: Accepted (since 1.1.0 the CGA font also carries the extension cells, [ADR 0011](0011-unicode-to-cp437-and-extension-glyphs.md) and [ADR 0013](0013-pictures-marks-and-aliases.md). Its storage is described in [architecture note 001](../architecture/001-module-scope-var-array-byte-addressing.md). **The bytes shipped are not what this ADR decided**: 86 of the 128 high-half cells differ from `font_8x8.c`, found 2026-12-23 and open as an [issue](../development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md).)
+**Status**: Accepted (since 1.1.0 the CGA font also carries the extension cells, [ADR 0011](0011-unicode-to-cp437-and-extension-glyphs.md) and [ADR 0013](0013-pictures-marks-and-aliases.md). Its storage is described in [architecture note 001](../architecture/001-module-scope-var-array-byte-addressing.md). **The bytes shipped were not what this ADR decided until 1.4.0**, and no source shows that they are IBM's or in the public domain, as the text says: see the *Amendment* at the end.)
 **Date**: 2026-05-28
 **Refines / extends**: [ADR 0004](0004-cp437-glyph-range.md) (CP437 range
 widening was done for VGA 8×16; the CGA high half stayed blank then) and
@@ -78,3 +78,30 @@ license stays GPL-3.0-only.
   the font. Rejected: the existing hand-drawn ASCII bytes are
   asserted in fidelity tests (would break them), and the AGNOS original
   is part of the project's history.
+
+## Amendment (2026-12-23, 1.4.0) — the bytes are Linux's now
+
+From 0.5.2 to 1.3.1, 86 of the 128 high-half cells were not the bytes this
+ADR chose. Some were wrong characters ('≤' drawn as '≥'), and the box lines
+didn't line up: the single ones sat on three different rows
+([issue](../development/issues/archived/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)).
+Where they came from is unknown. The five cells `src/test.cyr` checked were
+right, and the checksum over the rest had been computed from kashi itself.
+
+The decision above stands, and 1.4.0 carries it out: all 128 cells are
+`font_8x8.c`'s.
+
+- **It changes frozen bytes.** `docs/api/core.md` freezes the glyphs of
+  `0x20..0xFF`. This is an exception, for two reasons: the font was never what
+  its documentation said, and none of the repositories that use kashi draws
+  with it. The freeze stands for everything else.
+- **Rejected: keep the bytes and correct the documents.** It would freeze a
+  '≤' that reads '≥' and boxes whose lines don't line up.
+- **What keeps it right**: `tests/kashi.tcyr` compares every cell with a second
+  copy taken from the Linux file, and checks in every font that box lines meet.
+- **'—' (U+2014, [ADR 0013](0013-pictures-marks-and-aliases.md)) looks the same
+  as '─'** in this font: both are a full line on row 4.
+- **Origin.** The text above calls these bytes IBM's CGA ROM font, in the public
+  domain. Linux's file says neither, and 58 of the 128 glyphs differ from the
+  8×8 font in the PC BIOS we could compare. [ADR 0004](0004-cp437-glyph-range.md)'s
+  amendment says what the *License posture* above rests on without that claim.

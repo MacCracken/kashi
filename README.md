@@ -21,7 +21,8 @@ pass — bounded load cost, safe file reading, stricter BDF, deterministic
 duplicate codepoints, 1,389 test assertions; 1.3.1 is a second hardening
 pass over that code, on cyrius 6.7.24, with faster accessors and loads;
 1.4.0 draws 135 more codepoints: CP437's pictures ☺ … ▼, marks such as '—',
-'×' and '✓', and aliases for other box-line styles). The
+'×' and '✓', and aliases for other box-line styles, and corrects 86 glyphs of
+the 8×8 font). The
 full surface is documented in [`docs/api/`](docs/api/); stability
 promise is in [`docs/api/README.md`](docs/api/README.md).
 
@@ -56,8 +57,8 @@ extension cells after them (1.1.0, 1.4.0):
 
 | id | Constant | Cell | Source |
 |----|----------|------|--------|
-| 0 | `KASHI_FONT_VGA_8X16` | 8×16 | IBM VGA BIOS ROM (PD); same byte table as Linux's `font_8x16.c` |
-| 1 | `KASHI_FONT_CGA_8X8` | 8×8 | Hand-drawn AGNOS-original ASCII low half + a high half meant to be Linux's PD `font_8x8.c`, 86 of whose 128 cells are not ([issue](docs/development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)) |
+| 0 | `KASHI_FONT_VGA_8X16` | 8×16 | VGA-style; the glyphs of Linux's `font_8x16.c`, byte for byte |
+| 1 | `KASHI_FONT_CGA_8X8` | 8×8 | Hand-drawn AGNOS-original ASCII low half + Linux's `font_8x8.c` high half |
 | 2 | `KASHI_FONT_VGA_9X16` | 9×16 | Derived at init from VGA 8×16 + the VGA col-9 replication rule (ADR 0006) |
 
 Each glyph row is one byte for the 8-wide fonts (two bytes for 9×16);
@@ -77,8 +78,10 @@ holds glyphs no printable CP437 byte draws: … � ☺ ☻ ♥ ♦ ♣ ♠ • 
 
 The library face's `kashi_font_row` / `_ptr` / `_row_byte` do this mapping
 for you on built-in ids (through 1.0.10 they took the raw cell, so 'ç'
-drew 'τ'). Byte-indexed consumers see no change: every byte of
-`0x20..0xFF` is what 1.0.x shipped. See
+drew 'τ'). Byte-indexed consumers see no change from the map.
+Every byte of `0x20..0xFF` is what 1.0.x shipped, except 86 glyphs of the 8×8's
+high half, corrected in 1.4.0
+([ADR 0007](docs/adr/0007-cga-high-half-from-linux-pd.md)). See
 [ADR 0011](docs/adr/0011-unicode-to-cp437-and-extension-glyphs.md) and
 [ADR 0013](docs/adr/0013-pictures-marks-and-aliases.md).
 
@@ -253,3 +256,8 @@ land unnoticed. See [`docs/guides/getting-started.md`](docs/guides/getting-start
 ## License
 
 GPL-3.0-only.
+
+The 8×16 font, the high half of the 8×8 and CP437's pictures are bitmaps from
+Linux's `lib/fonts/font_8x16.c` and `font_8x8.c`, which carry GPL-2.0. kashi
+takes the bitmaps, not the files' code. What that rests on is in
+[ADR 0004's amendment](docs/adr/0004-cp437-glyph-range.md).

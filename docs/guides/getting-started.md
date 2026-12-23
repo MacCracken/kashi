@@ -174,8 +174,8 @@ The built-ins:
 
 | id | Constant | Cell | Bytes / row | Source |
 |---|---|---|---|---|
-| 0 | `KASHI_FONT_VGA_8X16` | 8×16 | 1 | IBM VGA BIOS ROM (PD) — the table agnos's `fb_console.cyr` renders |
-| 1 | `KASHI_FONT_CGA_8X8` | 8×8 | 1 | Hand-drawn AGNOS ASCII low half + a high half meant to be Linux's PD `font_8x8.c`, 86 of whose 128 cells are not ([issue](../development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)) |
+| 0 | `KASHI_FONT_VGA_8X16` | 8×16 | 1 | VGA-style, the glyphs of Linux's `font_8x16.c` — the table agnos's `fb_console.cyr` renders |
+| 1 | `KASHI_FONT_CGA_8X8` | 8×8 | 1 | Hand-drawn AGNOS ASCII low half + Linux's `font_8x8.c` high half |
 | 2 | `KASHI_FONT_VGA_9X16` | 9×16 | 2 | Derived at init from font 0 + the VGA col-9 rule (ADR 0006) |
 
 All three cover `0x20..0xFF` (full CP437, `KASHI_GLYPH_COUNT = 224`) plus

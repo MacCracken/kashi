@@ -60,8 +60,8 @@ Built-in font ids.
 
 | Constant | Value | Font |
 |---|---|---|
-| `KASHI_FONT_VGA_8X16` | `0` | IBM VGA BIOS 8×16. |
-| `KASHI_FONT_CGA_8X8` | `1` | 8×8: AGNOS hand-drawn low half + a high half meant to be Linux's PD `font_8x8.c`, 86 cells of which are not ([issue](../development/issues/2026-12-23-cga-8x8-high-half-is-not-font-8x8.md)). |
+| `KASHI_FONT_VGA_8X16` | `0` | VGA-style 8×16, the glyphs of Linux's `font_8x16.c`. |
+| `KASHI_FONT_CGA_8X8` | `1` | 8×8: AGNOS hand-drawn low half + Linux's `font_8x8.c` high half. |
 | `KASHI_FONT_VGA_9X16` | `2` | VGA 9×16 derived from 8×16 + col-9 rule. |
 
 ### `KashiRtBase` (`src/lib.cyr`)

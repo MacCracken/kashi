@@ -185,8 +185,8 @@ fn test_vga_8x16_bytes() {
     assert_eq(kashi_glyph_row(KASHI_FONT_VGA_8X16, 0x7E, 2), 0xDC, "vga ~ row2");
     assert_eq(kashi_glyph_row(KASHI_FONT_VGA_8X16, 0x7E, 3), 0x00, "vga ~ row3");
 
-    # --- CP437 high half (added in 0.4.0) — lock transcription against the
-    # public-domain Linux font_8x16.c source. Spot-checks across distinctive
+    # --- CP437 high half (added in 0.4.0) — lock transcription against
+    # Linux's font_8x16.c. Spot-checks across distinctive
     # glyphs: solid block, dither, line-art, accented letter, end-of-table.
     # 0xDB '█' full block — every row 0xFF.
     assert_eq(kashi_glyph_row(KASHI_FONT_VGA_8X16, 0xDB, 0), 0xFF, "vga 0xDB block r0");
@@ -234,10 +234,8 @@ fn test_cga_8x8_bytes() {
     assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, 0x5F, 0), 0x00, "cga _ row0");
     assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, 0x5F, 7), 0xFF, "cga _ row7");
 
-    # CGA high-half (0x80..0xFF) populated in 0.5.2, meant to be Linux's PD
-    # font_8x8.c (ADR 0007; 86 cells are not, the ones read here are).
-    # Spot-check the geometric box-drawing glyphs to
-    # lock the transcription against the source.
+    # CGA high half (0x80..0xFF), Linux's font_8x8.c (ADR 0007): the
+    # geometric glyphs, spot-checked. tests/kashi.tcyr compares every cell.
     # 0xDB '█' full block — every row 0xFF.
     assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, 0xDB, 0), 0xFF, "cga 0xDB block r0");
     assert_eq(kashi_glyph_row(KASHI_FONT_CGA_8X8, 0xDB, 7), 0xFF, "cga 0xDB block r7");

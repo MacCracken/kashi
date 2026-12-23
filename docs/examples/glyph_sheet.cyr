@@ -26,9 +26,11 @@
 #
 #   f00 100: 00000000000000000000dbdb00000000      (U+2026 '…' in VGA 8x16)
 #
-# The extension lines come LAST on purpose: lines 1..672 are byte-identical
-# to the 1.0.x sheet, so `head -672` of any later sheet still hashes to the
-# 1.0.x pin (b68ca4d9…) — the proof that the CP437 range did not move.
+# The extension lines come LAST on purpose, so `head -672` of any sheet is
+# its CP437 range and can be compared across releases. It hashed to b68ca4d9…
+# from 1.0.x to 1.3.1 and to b31dc104… since 1.4.0, which corrected 86 cells
+# of the 8x8's high half (ADR 0007, amendment). Without that half it is still
+# the 1.0.x sheet: `head -672 | grep -v '^f01 [89a-f]'` hashes to b2dd4511….
 #
 # ⚠ THIS FORMAT IS LOAD-BEARING. CI (ci.yml "Glyph sheet pin") runs this
 # program and compares the sha256 of its output with
