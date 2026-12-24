@@ -161,10 +161,10 @@ fn _kashi_psf2_parse(buf, len, out) {
 }
 
 # Detect and validate a PSF1/PSF2 font in `buf` (`len` bytes). On success
-# fills the 56-byte `out` header struct and returns KASHI_OK; otherwise
-# returns KASHI_EINVAL (bad args) or KASHI_EFORMAT (bad/unsupported/truncated
-# font) and leaves `out` zeroed. Does NOT read glyph data — only the fixed
-# header — so it is safe to call on any buffer, including hostile ones.
+# fills the 56-byte `out` header struct and returns KASHI_OK. A bad,
+# unsupported or truncated font is KASHI_EFORMAT, with `out` zeroed; bad args
+# are KASHI_EINVAL, with `out` left as it was. Reads only the fixed header,
+# not glyph data, so it is safe to call on any buffer, including hostile ones.
 fn kashi_psf_parse(buf, len, out) {
     if (buf == 0) { return KASHI_EINVAL; }
     if (out == 0) { return KASHI_EINVAL; }

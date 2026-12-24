@@ -16,8 +16,16 @@ sequences, which `psfgettable` writes and `psfaddtable` reads: comma-joined
 codepoints (`U+0041, U+0300`). Both also take glyph ranges (`0x21-0x7e idem`),
 which 35 of the 63 `.uni` files kbd ships use. The scope cut stands: the text
 attach refuses such a line with `KASHI_EFORMAT`. The full grammar is on the
-roadmap. The `_kashi_build_umap` / `_kashi_build_useqs` helpers named below are
+roadmap (it shipped in 1.5.0, see the next note). The `_kashi_build_umap` / `_kashi_build_useqs` helpers named below are
 one `_kashi_build_maps` since 1.3.1.
+**Note (1.5.0)**: the text attach reads both forms now, glyph ranges and
+comma-joined sequences, so the "no sequence lines" scope cut below no longer
+holds. Three choices keep it strict where kbd is loose. A malformed line still
+fails the whole attach, while `psfaddtable` ignores what it can't read at the end
+of a line. Glyph numbers need `0x`; kbd also takes decimal, and octal for a
+leading 0. And the ranges of one table may cover 262,144 glyphs in total, since a
+14-byte line can name 65,536. The grammar is in
+[`docs/api/attach.md`](../api/attach.md#text-attach-psfgettable-format).
 
 ## Context
 

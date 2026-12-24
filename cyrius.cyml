@@ -33,11 +33,12 @@ modules = [
 
 # What the LIBRARY FACE (src/lib.cyr) calls, and nothing else: `alloc` / `vec`
 # for the runtime registry, `string` for memcpy, `io` / `syscalls` for the
-# *_file loaders. This is the same set `cyrius distlib` verifies into
+# *_file loaders, `fnptr` for the caller's read function in the *_stream
+# loaders. This is the same set `cyrius distlib` verifies into
 # dist/kashi.deps; CI compares the two. The freestanding core
 # (src/font_data.cyr) uses none of it (`cyrius vet`).
 [deps]
-stdlib = ["string", "io", "vec", "alloc", "syscalls"]
+stdlib = ["string", "io", "vec", "alloc", "syscalls", "fnptr"]
 
 # Test scope only: what the suites, benches and the fuzz harness call beyond
 # [deps]. Prepended to `cyrius test` / `bench` / `fuzz` compiles; a build, a

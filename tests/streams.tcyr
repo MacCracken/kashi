@@ -1,0 +1,646 @@
+# kashi — loading from a read function (1.5.0, ADR 0014). `cyrius test
+# tests/streams.tcyr` runs it on its own. A stream gives the font the same
+# bytes give from memory, however they arrive; tests/own_box.tcyr compares
+# the two for every font it builds, PCF included.
+
+include "src/lib.cyr"
+
+var sb = 0;                 # the source text
+var sn = 0;
+
+fn s_add(s) { var n = strlen(s); memcpy(sb + sn, s, n); sn = sn + n; return 0; }
+fn s_dec(v) {
+    var d = 1;
+    while (v / d > 9) { d = d * 10; }
+    while (d > 0) { store8(sb + sn, 0x30 + v / d % 10); sn = sn + 1; d = d / 10; }
+    return 0;
+}
+# A COMMENT line of `n` bytes in all, n >= 8.
+fn s_comment(n) {
+    memcpy(sb + sn, "COMMENT", 7);
+    memset(sb + sn + 7, 0x20, n - 8);
+    store8(sb + sn + n - 1, 0x0A);
+    sn = sn + n;
+    return 0;
+}
+
+# The read function: `step` bytes at most per call. `s_trip` names a call to
+# misbehave on, and `s_how` what it answers.
+var s_at = 0;
+var s_step = 0;
+var s_calls = 0;
+var s_trip = 0;
+var s_how = 0;
+var s_most = 0;             # most bytes ever asked for
+fn s_read(ctx, dst, n) {
+    s_calls = s_calls + 1;
+    if (n > s_most) { s_most = n; }
+    if (s_calls == s_trip) {
+        if (s_how == 1) { return n + 1; }
+        return s_how;
+    }
+    if (n > s_step) { n = s_step; }
+    if (n > sn - s_at) { n = sn - s_at; }
+    memcpy(dst, ctx + s_at, n);
+    s_at = s_at + n;
+    return n;
+}
+fn s_start(step, trip, how) {
+    s_at = 0; s_step = step; s_calls = 0; s_trip = trip; s_how = how; s_most = 0;
+    return 0;
+}
+
+fn s_same(a, b) {
+    if (a < 0 || b < 0) {
+        if (a == b) { return 1; }
+        return 0;
+    }
+    var x = _kashi_rt_get(a);
+    var y = _kashi_rt_get(b);
+    if (load64(x) != load64(y) || load64(x + 8) != load64(y + 8) || load64(x + 16) != load64(y + 16)) { return 0; }
+    if (memeq(load64(x + 32), load64(y + 32), load64(x + 16) * load64(x + 24)) == 0) { return 0; }
+    if (load64(x + 48) != load64(y + 48)) { return 0; }
+    if (memeq(load64(x + 40), load64(y + 40), load64(x + 48) * 16) == 0) { return 0; }
+    var i = 0;
+    while (i < load64(x + 16)) {
+        if (kashi_rt_glyph_advance(a, i) != kashi_rt_glyph_advance(b, i)) { return 0; }
+        i = i + 1;
+    }
+    if (kashi_font_ascent(a) != kashi_font_ascent(b)) { return 0; }
+    return 1;
+}
+
+fn s_bdf(step) { s_start(step, 0, 0); return kashi_load_bdf_stream(&s_read, sb); }
+
+# --- the window's edge ---
+
+# A font whose interesting lines are pushed over the end of the first window
+# one byte at a time. `kind` picks what is there.
+fn s_edge(kind, fill) {
+    sn = 0;
+    s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\n");
+    if (kind == 1) { s_comment(fill); s_add("STARTPROPERTIES 2\nFONT_ASCENT 11\nFONT_DESCENT 3\nENDPROPERTIES\n"); }
+    s_add("CHARS 3\nSTARTCHAR a\nENCODING 65\nDWIDTH 7 0\nBBX 8 2 0 0\nBITMAP\nA5\n5A\nENDCHAR\n");
+    if (kind != 1) { s_comment(fill); }
+    # Keywords that mean nothing between glyphs, a skipped glyph, a glyph with
+    # a comment after its rows, an ending with or without a newline.
+    if (kind == 2) { s_add("ENDCHAR\nBITMAP\nFF\n"); }
+    if (kind == 3) { s_add("STARTCHAR n\nENCODING -1\nBBX 8 2 0 0\nBITMAP\n11\n22\nENDCHAR\n"); }
+    s_add("STARTCHAR b\nENCODING 66\nDWIDTH 9 0\nBBX 6 1 1 1\nBITMAP\nFC\n");
+    if (kind == 4) { s_add("COMMENT x\n\n"); }
+    s_add("ENDCHAR\nSTARTCHAR c\nENCODING 67\nBBX 8 2 0 0\nBITMAP\n0F\nF0\nENDCHAR\nENDFONT");
+    if (kind != 5) { s_add("\n"); }
+    if (kind == 6) { s_add("STARTCHAR d\nENCODING 68\n"); }
+    return 0;
+}
+
+fn t_edge() {
+    test_group("bdf stream: every line over the edge of the window");
+    var kind = 0;
+    while (kind < 7) {
+        s_edge(kind, 8);
+        var head = sn;                      # everything but the comment
+        var bad = 0;
+        var fill = 16384 - head - 40;
+        while (fill < 16384 + 8) {
+            s_edge(kind, fill);
+            var a = kashi_load_bdf(sb, sn);
+            if (a < 0) { bad = bad + 1000; }
+            if (s_same(a, s_bdf(1 + fill % 5000)) == 0) { bad = bad + 1; }
+            fill = fill + 1;
+        }
+        assert_eq(bad, 0, "the same font at every position");
+        kind = kind + 1;
+    }
+    # Cut anywhere, it fails as it does from memory.
+    s_edge(3, 16300);
+    var full = sn;
+    var wrong = 0;
+    sn = 1;
+    while (sn < full - 1) {
+        if (s_bdf(4096) != 0 - KASHI_EFORMAT) { wrong = wrong + 1; }
+        if (sn > 16000 || sn < 200) { sn = sn + 1; }
+        else { sn = sn + 997; }
+    }
+    assert_eq(wrong, 0, "a font cut short is EFORMAT");
+    return 0;
+}
+
+fn t_big_records() {
+    test_group("bdf stream: a header or a glyph larger than the window");
+    # The window doubles to 64 KiB; memory has no such limit.
+    var where = 0;
+    while (where < 3) {
+        var size = 10000;
+        while (size < 80000) {
+            sn = 0;
+            s_add("STARTFONT 2.1\n");
+            if (where == 0) { s_comment(size); }
+            s_add("FONTBOUNDINGBOX 8 1 0 0\nCHARS 1\n");
+            if (where == 1) { s_comment(size); }
+            s_add("STARTCHAR a\nENCODING 65\n");
+            if (where == 2) { s_comment(size); }
+            s_add("BBX 8 1 0 0\nBITMAP\n81\nENDCHAR\nENDFONT\n");
+            var a = kashi_load_bdf(sb, sn);
+            assert_gte(a, KASHI_RT_FONT_BASE, "loads from memory");
+            var b = s_bdf(100000);
+            if (size < 65400) { assert_eq(s_same(a, b), 1, "and from a stream, up to 64 KiB"); }
+            else { assert_eq(b, 0 - KASHI_EFORMAT, "past 64 KiB a stream refuses it"); }
+            size = size + 11000;
+        }
+        where = where + 1;
+    }
+    return 0;
+}
+
+# More glyphs than a stream makes room for at first: 65,536 / 17 = 3,855 of
+# one byte. CHARS says how far the store may grow.
+fn t_growth() {
+    test_group("bdf stream: the glyph store grows");
+    var counts: i64[6];
+    counts[0] = 3854; counts[1] = 3855; counts[2] = 3856; counts[3] = 3900; counts[4] = 30840; counts[5] = 30841;
+    var c = 0;
+    while (c < 6) {
+        var n = counts[c];
+        var odd = 0;
+        while (odd < 3) {
+            # Advances alike, different from the start, different at the end.
+            sn = 0;
+            s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\nCHARS ");
+            s_dec(n);
+            s_add("\n");
+            var i = 0;
+            while (i < n) {
+                s_add("STARTCHAR\nENCODING ");
+                s_dec(70000 - i);
+                if (odd == 1) { s_add("\nDWIDTH "); s_dec(i % 11); }
+                if (odd == 2) { if (i > n - 3) { s_add("\nDWIDTH 5"); } }
+                s_add("\nBBX 8 1 0 0\nBITMAP\n");
+                store8(sb + sn, 0x30 + i % 10); store8(sb + sn + 1, 0x30 + i / 10 % 10);
+                sn = sn + 2;
+                s_add("\nENDCHAR\n");
+                i = i + 1;
+            }
+            s_add("ENDFONT\n");
+            var a = kashi_load_bdf(sb, sn);
+            assert_eq(kashi_rt_font_count(a), n, "from memory");
+            assert_eq(s_same(a, s_bdf(65536)), 1, "the same from a stream");
+            odd = odd + 1;
+        }
+        c = c + 1;
+    }
+    # CHARS too low is refused whether or not the store was full.
+    var at = 0;
+    while (load8(sb + at) != 0x43 || load8(sb + at + 1) != 0x48) { at = at + 1; }
+    memcpy(sb + at + 6, "30840", 5);
+    assert_eq(kashi_load_bdf(sb, sn), 0 - KASHI_EFORMAT, "one glyph more than CHARS");
+    assert_eq(s_bdf(65536), 0 - KASHI_EFORMAT, "and from a stream");
+    memcpy(sb + at + 6, "03855", 5);
+    assert_eq(s_bdf(65536), 0 - KASHI_EFORMAT, "CHARS is the first store's size");
+    return 0;
+}
+
+# --- the read function ---
+
+fn t_reader() {
+    test_group("the read function's answers");
+    s_edge(3, 40000);
+    var a = kashi_load_bdf(sb, sn);
+    var steps = "\x01\x02\x07\x40\xff";
+    var i = 0;
+    while (i < 5) {
+        assert_eq(s_same(a, s_bdf(load8(steps + i))), 1, "small pieces");
+        i = i + 1;
+    }
+    s_start(1000, 0, 0);
+    kashi_load_bdf_stream(&s_read, sb);
+    assert_lte(s_most, 65536, "never asked for more than the largest window");
+    var calls = s_calls;
+    # EINTR is asked again; anything else ends the load, wherever it comes.
+    var trip = 1;
+    var bad = 0;
+    while (trip < calls) {
+        s_start(1000, trip, 0 - 4);
+        if (s_same(a, kashi_load_bdf_stream(&s_read, sb)) == 0) { bad = bad + 1; }
+        s_start(1000, trip, 0 - 5);
+        if (kashi_load_bdf_stream(&s_read, sb) != 0 - KASHI_EINVAL) { bad = bad + 100; }
+        s_start(1000, trip, 1);
+        if (kashi_load_bdf_stream(&s_read, sb) != 0 - KASHI_EINVAL) { bad = bad + 10000; }
+        trip = trip + 1;
+    }
+    assert_eq(bad, 0, "-4 is asked again; -5 and too many bytes are EINVAL");
+    # The error counts even when the font was complete before it.
+    s_start(100000, 2, 0 - 5);
+    s_edge(0, 100);
+    assert_eq(kashi_load_bdf_stream(&s_read, sb), 0 - KASHI_EINVAL, "an error after ENDFONT");
+    # 0 is the end, also in the middle.
+    s_edge(3, 40000);
+    s_start(1000, 20, 0);
+    assert_eq(kashi_load_bdf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "an early end is a font cut short");
+    sn = 0;
+    s_start(10, 0, 0);
+    assert_eq(kashi_load_bdf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "nothing at all: bdf");
+    s_start(10, 0, 0);
+    assert_eq(kashi_load_pcf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "pcf");
+    s_start(10, 0, 0);
+    assert_eq(kashi_load_psf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "psf");
+    assert_eq(kashi_load_bdf_stream(0, sb), 0 - KASHI_EINVAL, "no function: bdf");
+    assert_eq(kashi_load_pcf_stream(0, sb), 0 - KASHI_EINVAL, "pcf");
+    assert_eq(kashi_load_psf_stream(0, sb), 0 - KASHI_EINVAL, "psf");
+    s_start(10, 1, 0 - 9);
+    assert_eq(kashi_load_pcf_stream(&s_read, sb), 0 - KASHI_EINVAL, "an error at once: pcf");
+    s_start(10, 1, 0 - 9);
+    assert_eq(kashi_load_psf_stream(&s_read, sb), 0 - KASHI_EINVAL, "psf");
+    return 0;
+}
+
+# Comment lines without end: `s_head` first, then "COMMENT\n" for ever.
+var s_given = 0;
+var s_limit = 0;
+fn s_endless(ctx, dst, n) {
+    var i = 0;
+    while (i < n && s_given < s_limit) {
+        if (s_given < sn) { store8(dst + i, load8(sb + s_given)); }
+        else { store8(dst + i, load8("COMMENT\n" + ((s_given - sn) & 7))); }
+        s_given = s_given + 1;
+        i = i + 1;
+    }
+    return i;
+}
+
+fn t_cap() {
+    test_group("KASHI_STREAM_CAP");
+    assert_eq(KASHI_STREAM_CAP, 33554432, "32 MiB");
+    sn = 0;
+    s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\nCHARS 1\n");
+    s_add("STARTCHAR a\nENCODING 65\nBBX 8 1 0 0\nBITMAP\n81\nENDCHAR\n");
+    var used = alloc_used();
+    s_given = 0; s_limit = KASHI_STREAM_CAP + 1;
+    assert_eq(kashi_load_bdf_stream(&s_endless, 0), 0 - KASHI_EINVAL, "one byte more is EINVAL");
+    s_given = 0; s_limit = KASHI_STREAM_CAP;
+    assert_eq(kashi_load_bdf_stream(&s_endless, 0), 0 - KASHI_EFORMAT, "32 MiB are read to the end");
+    assert_eq(s_given, KASHI_STREAM_CAP, "all of them");
+    used = alloc_used() - used;
+    assert_lt(used, 40000, "in the first window");
+    return 0;
+}
+
+# --- PSF ---
+
+fn t_psf() {
+    test_group("psf stream");
+    # PSF2, 8 x 8, no table: 32 bytes and 8 for each glyph.
+    var sizes: i64[8];
+    sizes[0] = 1; sizes[1] = 2043; sizes[2] = 2044; sizes[3] = 2045; sizes[4] = 4092;
+    sizes[5] = 8188; sizes[6] = 16380; sizes[7] = 32764;                # 262,144 bytes
+    var i = 0;
+    while (i < 8) {
+        var n = sizes[i];
+        memset(sb, 0, 32);
+        store32(sb, 0x864AB572); store32(sb + 8, 32); store32(sb + 16, n); store32(sb + 20, 8);
+        store32(sb + 24, 8); store32(sb + 28, 8);
+        sn = 32 + n * 8;
+        var k = 32;
+        while (k < sn) { store8(sb + k, (k * 7) & 0xFF); k = k + 1; }
+        var a = kashi_load_psf(sb, sn);
+        assert_gte(a, KASHI_RT_FONT_BASE, "loads from memory");
+        s_start(5000, 0, 0);
+        assert_eq(s_same(a, kashi_load_psf_stream(&s_read, sb)), 1, "and from a stream");
+        i = i + 1;
+    }
+    store8(sb + sn, 0);
+    sn = sn + 1;
+    s_start(5000, 0, 0);
+    assert_eq(kashi_load_psf_stream(&s_read, sb), 0 - KASHI_EINVAL, "262,145 bytes are too many");
+    sn = sn + 300000;
+    s_start(5000, 0, 0);
+    assert_eq(kashi_load_psf_stream(&s_read, sb), 0 - KASHI_EINVAL, "so are 562,145");
+    assert_lte(s_at, 262145, "and no more is read than shows it");
+    s_start(5000, 30, 0 - 5);
+    assert_eq(kashi_load_psf_stream(&s_read, sb), 0 - KASHI_EINVAL, "a read error on the way");
+    sn = 262143;
+    s_start(5000, 0, 0);
+    assert_eq(kashi_load_psf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "cut one byte short");
+    return 0;
+}
+
+# --- no memory ---
+
+# With no block larger than `max`: refused, and nothing registered.
+fn s_poor(max, want, what) {
+    var saved = ALLOC_MAX;
+    var before = kashi_font_total();
+    ALLOC_MAX = max;
+    var rc = s_bdf(65536);
+    ALLOC_MAX = saved;
+    if (rc >= 0) { rc = 0; }
+    assert_eq(rc, want, what);
+    if (want != 0) { assert_eq(kashi_font_total(), before, "nothing registered"); }
+    return 0;
+}
+
+fn t_memory() {
+    test_group("a stream load without memory");
+    s_edge(0, 100);
+    s_poor(16383, 0 - KASHI_EINVAL, "no window");
+    s_poor(65536, 0, "a small font needs no more than its window");
+    s_edge(4, 100);
+    sn = 0;
+    s_add("STARTFONT 2.1\n"); s_comment(20000);
+    s_add("FONTBOUNDINGBOX 8 1 0 0\nCHARS 1\nSTARTCHAR a\nENCODING 65\nBBX 8 1 0 0\nBITMAP\n81\nENDCHAR\nENDFONT\n");
+    s_poor(32767, 0 - KASHI_EINVAL, "no larger window");
+    s_poor(65536, 0, "with it");
+    # 3,900 glyphs of 1 byte in a store of 3,855: the map grows to 62,400.
+    sn = 0;
+    s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\nCHARS 3900\n");
+    var i = 0;
+    while (i < 3900) {
+        s_add("STARTCHAR\nENCODING "); s_dec(i); s_add("\nDWIDTH "); s_dec(i % 3);
+        s_add("\nBBX 8 1 0 0\nBITMAP\nFF\nENDCHAR\n");
+        i = i + 1;
+    }
+    s_add("ENDFONT\n");
+    s_poor(61679, 0 - KASHI_EFORMAT, "no first map");
+    s_poor(62399, 0 - KASHI_EFORMAT, "no larger map");
+    s_poor(62400, 0, "with it");
+    return 0;
+}
+
+# A line of up to 64 KiB and a glyph behind it need not fit the window
+# together: the window moves up to the glyph's STARTCHAR.
+fn t_line_then_glyph() {
+    test_group("bdf stream: a long line, then a glyph");
+    var size = 65400;
+    while (size < 65536) {
+        sn = 0;
+        s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\nCHARS 2\n");
+        s_add("STARTCHAR a\nENCODING 65\nBBX 8 1 0 0\nBITMAP\n81\nENDCHAR\n");
+        s_comment(size);
+        s_add("STARTCHAR b\nENCODING 66\nBBX 8 1 0 0\nBITMAP\n7E\nENDCHAR\nENDFONT\n");
+        assert_eq(s_same(kashi_load_bdf(sb, sn), s_bdf(1000)), 1, "the same font as from memory");
+        # The same between CHARS and the first glyph: the window moves on
+        # from the header too.
+        sn = 0;
+        s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\nCHARS 1\n");
+        s_comment(65536 - sn - 12 - (size - 65400));
+        s_add("STARTCHAR b\nENCODING 66\nBBX 8 1 0 0\nBITMAP\n7E\nENDCHAR\nENDFONT\n");
+        assert_eq(s_same(kashi_load_bdf(sb, sn), s_bdf(1000)), 1, "a long header, then a glyph");
+        size = size + 27;
+    }
+    return 0;
+}
+
+fn t_error_stops() {
+    test_group("a read function that failed is not asked again");
+    s_edge(3, 40000);
+    var how = 0;
+    while (how < 2) {
+        var trip = 1;
+        var bad = 0;
+        while (trip < 30) {
+            s_start(1000, trip, how * 6 - 5);        # -5, or one byte too many
+            if (kashi_load_bdf_stream(&s_read, sb) != 0 - KASHI_EINVAL) { bad = bad + 1; }
+            if (s_calls != trip) { bad = bad + 100; }
+            trip = trip + 1;
+        }
+        assert_eq(bad, 0, "bdf: the call that failed is the last");
+        store32(sb, 0x70636601); store32(sb + 4, 3);
+        s_start(10, 3, how * 6 - 5);
+        assert_eq(kashi_load_pcf_stream(&s_read, sb), 0 - KASHI_EINVAL, "pcf");
+        assert_eq(s_calls, 3, "three calls");
+        s_start(10, 3, how * 6 - 5);
+        assert_eq(kashi_load_psf_stream(&s_read, sb), 0 - KASHI_EINVAL, "psf");
+        assert_eq(s_calls, 3, "three calls");
+        s_edge(3, 40000);
+        how = how + 1;
+    }
+    return 0;
+}
+
+# A PCF cut behind the head of its METRICS table, which stands `gap` bytes
+# behind the directory and claims `count` glyphs.
+fn s_pcf_head(count, gap) {
+    sn = 56 + gap + 8;
+    memset(sb, 0, sn);
+    store32(sb, 0x70636601); store32(sb + 4, 3);
+    var size = 8 + count * 12;
+    store32(sb + 8, PCF_TYPE_METRICS); store32(sb + 16, size); store32(sb + 20, 56 + gap);
+    store32(sb + 24, PCF_TYPE_BITMAPS); store32(sb + 32, 1000); store32(sb + 36, 56 + gap + size);
+    store32(sb + 40, PCF_TYPE_BDF_ENCODINGS); store32(sb + 48, 526); store32(sb + 52, 56 + gap + size + 1000);
+    store32(sb + 56 + gap + 4, count);
+    return 0;
+}
+
+# A stream that could not be read is EINVAL, also if what came before the
+# error can't be a font: the error is the news.
+fn t_error_first() {
+    test_group("a read error is EINVAL, whatever came before it");
+    var kind = 0;
+    while (kind < 5) {
+        var step = 37;
+        if (kind == 0) { sn = 64; memset(sb, 0x41, sn); }
+        if (kind == 1) { s_pcf_head(0, 0); }
+        if (kind == 2) { s_pcf_head(0, 20000); step = 4096; }
+        if (kind == 3) {
+            # One glyph more than CHARS.
+            sn = 0;
+            s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\nCHARS 1\n");
+            s_add("STARTCHAR a\nENCODING 65\nBBX 8 1 0 0\nBITMAP\n81\nENDCHAR\n");
+            s_add("STARTCHAR b\nENCODING 66\nBBX 8 1 0 0\nBITMAP\n81\nENDCHAR\n");
+        }
+        if (kind == 4) {
+            # A cell 33 columns wide.
+            sn = 0;
+            s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 33 1 0 0\nCHARS 1\n");
+            s_comment(500);
+        }
+        var bad = 0;
+        var trip = 1;
+        # Every call that gives bytes, and the one behind the last of them.
+        while (trip <= (sn + step - 1) / step + 1) {
+            var how = 0;
+            while (how < 2) {
+                var rc = 0;
+                s_start(step, trip, how * 6 - 5);        # -5, or one byte too many
+                if (kind >= 3) { rc = kashi_load_bdf_stream(&s_read, sb); }
+                else { rc = kashi_load_pcf_stream(&s_read, sb); }
+                if (rc != 0 - KASHI_EINVAL) { bad = bad + 1; }
+                how = how + 1;
+            }
+            trip = trip + 1;
+        }
+        assert_eq(bad, 0, "at every call");
+        s_start(step, 0, 0);
+        if (kind >= 3) { assert_eq(kashi_load_bdf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "EFORMAT without one"); }
+        else { assert_eq(kashi_load_pcf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "EFORMAT without one"); }
+        kind = kind + 1;
+    }
+    return 0;
+}
+
+# METRICS is kept before the glyph count can be checked against anything
+# else, so its room grows with the bytes that come: 65,536 glyphs claim
+# 786,432 bytes.
+fn t_pcf_claims() {
+    test_group("pcf stream: a glyph count alone reserves nothing");
+    s_pcf_head(65536, 0);
+    s_start(65536, 0, 0);
+    var used = alloc_used();
+    assert_eq(kashi_load_pcf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "64 bytes");
+    assert_lt(alloc_used() - used, 17000, "keep the window only");
+    s_pcf_head(65536, 20000);
+    s_start(65536, 0, 0);
+    used = alloc_used();
+    assert_eq(kashi_load_pcf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "20,064 bytes");
+    assert_lt(alloc_used() - used, 90000, "keep 64 KiB more at most");
+    # The first records are there, and the end is not in sight yet.
+    s_pcf_head(65536, 0);
+    memset(sb + sn, 0, 100000);
+    sn = sn + 30000;
+    s_start(65536, 0, 0);
+    used = alloc_used();
+    assert_eq(kashi_load_pcf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "30,000 bytes of records");
+    assert_lt(alloc_used() - used, 90000, "keep the window and 64 KiB");
+    sn = sn + 70000;
+    s_start(1000, 0, 0);
+    used = alloc_used();
+    assert_eq(kashi_load_pcf_stream(&s_read, sb), 0 - KASHI_EFORMAT, "100,000 bytes, piece by piece");
+    assert_lt(alloc_used() - used, 350000, "keep 256 KiB more");
+    return 0;
+}
+
+# t_growth's glyphs have one byte each. These have 32: 65,536 / 48 = 1,365
+# fit the first store.
+fn t_growth_tall() {
+    test_group("bdf stream: the store grows, 32 bytes a glyph");
+    sn = 0;
+    s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 16 16 0 0\nCHARS 2200\n");
+    var i = 0;
+    while (i < 2200) {
+        s_add("STARTCHAR\nENCODING "); s_dec(i);
+        s_add("\nDWIDTH "); s_dec(i % 19);
+        s_add("\nBBX 16 16 0 0\nBITMAP\n");
+        var r = 0;
+        while (r < 16) { s_dec(1000 + (i * 16 + r) % 9000); s_add("\n"); r = r + 1; }
+        s_add("ENDCHAR\n");
+        i = i + 1;
+    }
+    s_add("ENDFONT\n");
+    var a = kashi_load_bdf(sb, sn);
+    assert_eq(kashi_rt_font_count(a), 2200, "from memory");
+    assert_eq(s_same(a, s_bdf(65536)), 1, "the same from a stream");
+    s_poor(70399, 0 - KASHI_EFORMAT, "no larger store");
+    s_poor(70400, 0, "with it");
+    return 0;
+}
+
+# CHARS is a claim, so a stream reserves for it step by step: 600 glyphs of
+# 128 bytes under "CHARS 65536" (9.4 MB) keep the first store (455 glyphs)
+# and the second (3,640).
+fn t_growth_cost() {
+    test_group("bdf stream: CHARS alone reserves nothing");
+    sn = 0;
+    s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 32 32 0 0\nCHARS 65536\n");
+    var i = 0;
+    while (i < 600) {
+        s_add("STARTCHAR\nENCODING "); s_dec(i); s_add("\nBBX 1 1 0 0\nBITMAP\n80\nENDCHAR\n");
+        i = i + 1;
+    }
+    s_add("ENDFONT\n");
+    var used = alloc_used();
+    assert_eq(kashi_rt_font_count(s_bdf(65536)), 600, "600 glyphs");
+    used = alloc_used() - used;
+    assert_lt(used, 700000, "in 0.6 MB");
+    return 0;
+}
+
+fn t_psf_memory() {
+    test_group("psf stream: no memory for a larger window");
+    memset(sb, 0, 65536);
+    store32(sb, 0x864AB572); store32(sb + 8, 32); store32(sb + 16, 5000); store32(sb + 20, 8);
+    store32(sb + 24, 8); store32(sb + 28, 8);
+    sn = 32 + 5000 * 8;
+    var saved = ALLOC_MAX;
+    var before = kashi_font_total();
+    ALLOC_MAX = 65535;
+    s_start(5000, 0, 0);
+    var rc = kashi_load_psf_stream(&s_read, sb);
+    ALLOC_MAX = saved;
+    assert_eq(rc, 0 - KASHI_EINVAL, "EINVAL");
+    assert_eq(kashi_font_total(), before, "nothing registered");
+    s_start(5000, 0, 0);
+    assert_gte(kashi_load_psf_stream(&s_read, sb), KASHI_RT_FONT_BASE, "loads with it");
+    return 0;
+}
+
+# A line the window cuts is not looked at before the rest of it is there. The
+# first glyph's first byte is a newline's, 0x0A: it lies right behind the
+# window on the heap.
+fn t_window_ends() {
+    test_group("bdf stream: a glyph across the second window's end");
+    var wrong = 0;
+    var k = 1;
+    while (k < 70) {
+        sn = 0;
+        s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\nCHARS 2\n");
+        s_add("STARTCHAR a\nENCODING 65\nBBX 8 1 0 0\nBITMAP\n0A\nENDCHAR\n");
+        s_comment(16384 - sn);
+        s_comment(16384 - k);
+        s_add("STARTCHAR b\nENCODING 66\nBBX 8 1 0 0\nBITMAP\n7E\nENDCHAR\nENDFONT\n");
+        s_comment(100);
+        if (s_same(kashi_load_bdf(sb, sn), s_bdf(1000)) != 1) { wrong = wrong + 1; }
+        k = k + 1;
+    }
+    assert_eq(wrong, 0, "the same from a stream");
+    return 0;
+}
+
+# The error is the news even if the heap has no room for the store (cell
+# 32 x 32) or for the map (8 x 1).
+fn t_error_poor() {
+    test_group("bdf stream: a read error, and no memory");
+    var k = 0;
+    while (k < 2) {
+        sn = 0;
+        if (k == 0) { s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 32 32 0 0\n"); }
+        else { s_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\n"); }
+        s_add("CHARS 4000\nSTARTCHAR a\nENCODING 65\nBBX 1 1 0 0\nBITMAP\n80\nENDCHAR\n");
+        var saved = ALLOC_MAX;
+        ALLOC_MAX = 58239;                   # the store takes 58,240, the map 61,680
+        s_start(1000, 2, 0 - 5);
+        var rc = kashi_load_bdf_stream(&s_read, sb);
+        ALLOC_MAX = saved;
+        assert_eq(rc, 0 - KASHI_EINVAL, "EINVAL");
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    kashi_font_init();
+    sb = alloc(4194304);
+    t_edge();
+    t_big_records();
+    t_growth();
+    t_reader();
+    t_cap();
+    t_psf();
+    t_memory();
+    t_line_then_glyph();
+    t_error_stops();
+    t_error_first();
+    t_pcf_claims();
+    t_growth_tall();
+    t_growth_cost();
+    t_psf_memory();
+    t_window_ends();
+    t_error_poor();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
+}
+
+var r = main();
+syscall(SYS_EXIT, r);

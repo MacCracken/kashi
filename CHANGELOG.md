@@ -7,6 +7,100 @@ surface was moving; **as of 1.0.0 the public API is frozen** (see
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-23 — proportional BDF and PCF fonts, streams, and full text tables
+
+Minor. The loaders take fonts they used to refuse
+([ADR 0014](docs/adr/0014-own-boxes-metrics-and-streams.md)). Of 2,098 real
+BDF and PCF fonts, 1,869 load, against 1,013 in 1.4.0.
+- **What loads now:** BDF and PCF fonts whose glyphs have boxes of their own,
+  most of them proportional; fonts from a pipe or a file over 4 MiB, such as
+  GNU Unifont's BDF; and kbd's `.uni` tables with ranges, all but one.
+- **Compatibility.** Nine functions and one constant are new; no symbol or
+  signature changed. Every font that loaded before gives the same glyphs, map,
+  size and count. A program that expects a proportional font to be *refused*
+  sees a change (see *For consumers*).
+- **Toolchain** unchanged (cyrius 6.7.24).
+
+### Added
+
+- **Glyphs with their own box.** `kashi_load_bdf` places each `BBX` in the
+  `FONTBOUNDINGBOX` cell, and `kashi_load_pcf` places each glyph in the
+  smallest cell around them all. The cell is still at most 32 × 32 pixels. Ink
+  that would fall outside it makes the font `KASHI_EFORMAT`, so nothing is lost
+  silently.
+- **Layout functions**, for any font id: `kashi_font_advance`,
+  `kashi_rt_glyph_advance`, `kashi_font_origin_x`, `kashi_font_baseline`,
+  `kashi_font_ascent`, `kashi_font_descent`. They say where a cell goes, how
+  far the pen moves and how high a line is
+  ([Laying out text](docs/api/accessors.md#laying-out-text)).
+- **Stream loads**: `kashi_load_psf_stream`, `kashi_load_bdf_stream`,
+  `kashi_load_pcf_stream`. They read through a function you supply, up to
+  `KASHI_STREAM_CAP` (32 MiB), and give what the same bytes give from memory, but
+  for two kinds of font they refuse: a BDF with a glyph, line or header over
+  64 KiB, and a PCF whose tables are not in `bdftopcf`'s order
+  ([loading.md](docs/api/loading.md#loading-from-a-stream)). `&file_read` with a
+  descriptor works as it is.
+- **Text tables take ranges and sequences**, the two forms of kbd's format that
+  were missing: `0x21-0x7e idem`, `0x80-0x8f U+0410-U+041F`, and comma-joined
+  sequences for `kashi_font_seq_glyph`. Glyph numbers still need `0x`
+  ([attach.md](docs/api/attach.md)). kashi builds the same map as `psfaddtable`
+  from 61 of kbd's 63 tables (both refuse one, and one is empty) and from 400
+  generated ones that list a glyph's sequences last.
+
+### Changed
+
+- **BDF rows** may have more or fewer hex digits than the box needs, as long as
+  the number is even: missing pixels are blank and surplus ones are dropped, as
+  in libXfont. Such a font used to be refused.
+- **A BDF can keep up to about three times its size in memory** (it was half).
+  A glyph can now be 48 bytes of text and still fill a 128-byte cell, and a
+  `CHARS` that promises more glyphs than the file has is believed up to that
+  many. Of the 311 real BDFs that load, 93 keep more than half their size, none
+  more than 93 %.
+- **The bundle needs one more stdlib module**, `fnptr`, for a stream's read
+  function. `dist/kashi.deps` names it, so `cyrius deps` fetches it.
+
+### Security
+
+- **1.5.0's own audit** ([record](docs/audit/2026-12-23-audit-1.5.0.md)): six
+  reviewers and a verifier over the new code, then a second review of the fixes.
+  Five faults, none of them in a release, and many test gaps and wrong
+  statements. The one that mattered: a PCF whose bytes change while it loads (a
+  mapped file) could be drawn outside its glyph store. All are fixed, with a
+  test each where it is code.
+- **Worst cases, measured**: no input at a loader's cap takes more than 113 ms
+  from memory; a 32 MiB stream takes about a second. A stream that lies about
+  its glyph count can make kashi keep up to 14.4 MB.
+- **Tests**: 2,889 assertions in 13 files, from 1,835 in ten. The fuzz harness
+  also loads one in four of its fuzzed and own-box fonts from a stream.
+
+### Performance
+
+Nine interleaved rounds against 1.4.0, both on cyrius 6.7.24
+([benchmarks](docs/benchmarks.md)):
+- **Drawing and mapping** cost what they did: `font_row_runtime_cp` 28.4 →
+  27.6 ns, `glyph_draw_ptr_rt` 40.7 → 39.0 ns.
+- **Loading** checks and stores more: `load_bdf_256` 159 → 165 µs (+4 %),
+  `load_psf2_512` 30.9 → 31.8 µs (+3 %), `load_pcf_256` 23.6 → 27.4 µs (+16 %).
+- **New**: a proportional BDF of 256 glyphs loads in 217 µs and a PCF in 85 µs;
+  the `load_bdf_256` font from a stream takes 172 µs; `kashi_font_advance` takes
+  31 ns.
+- **Size**: library 145,376 → 161,792 B. The demo, which loads no font, stays
+  at 37,560 B, and the core is unchanged.
+
+### For consumers
+
+- **A successful load no longer means a plain grid.** Until 1.5.0 a BDF or PCF
+  that loaded had one box for all glyphs. Of the 856 fonts that load now and did
+  not, 13 can be drawn as cells of width × height side by side. If you draw a
+  grid and let users choose the font, ask
+  [`is_plain_grid`](docs/api/accessors.md#is-this-font-a-plain-grid) after
+  loading.
+- **Nothing to do** if you use the built-in fonts, PSF fonts or
+  `kashi_register_font`: their metrics describe the grid you already draw.
+- **`kashi_bdf_next_glyph` and `kashi_pcf_parse_header` are as strict as
+  before.** If you used them to test whether a font will load, call the loader.
+
 ## [1.4.0] - 2026-12-23 — 135 more codepoints drawn, and the 8×8 font corrected
 
 Minor. The built-in fonts gain 44 glyphs, and `kashi_cp437_from_unicode`

@@ -1,6 +1,6 @@
 # Loading PCF fonts at runtime
 
-> **Last Updated**: 2026-12-23 (1.3.1 — `.pcf.gz`, what 4 MiB holds, Unifont, the padded last table; 1.2.1 — the consumer include; 0.7.1)
+> **Last Updated**: 2026-12-23 (1.5.0 — glyphs with their own box, metrics, streams; 1.3.1 — `.pcf.gz`, what 4 MiB holds, Unifont, the padded last table; 1.2.1 — the consumer include; 0.7.1)
 
 The **library face** (`src/lib.cyr`; consumers vendor it as `lib/kashi.cyr` from `dist/kashi.cyr`) can import [PCF][pcf] files
 (Portable Compiled Format — X11's compiled binary bitmap font). PCF
@@ -8,7 +8,8 @@ is what `bdftopcf` produces and what X servers actually load at
 runtime; many distributions ship bitmap fonts (Terminus, Spleen,
 Tamzen, Cozette) as PCF only. The freestanding core
 (`src/font_data.cyr`) does **not** get this path. Design rationale:
-[ADR 0009](../adr/0009-pcf-import.md).
+[ADR 0009](../adr/0009-pcf-import.md) and, for per-glyph metrics,
+[ADR 0014](../adr/0014-own-boxes-metrics-and-streams.md).
 
 [pcf]: https://en.wikipedia.org/wiki/Portable_Compiled_Format
 
@@ -60,6 +61,16 @@ as the PSF guide describes — `kashi_rt_font_stride(id)` reports
 bytes/row; `kashi_font_row_byte(id, cp, row, bi)` reads one byte of
 a wider row.
 
+**To put the glyphs on a line of text**, use the font's metrics: many PCFs are
+proportional. [Laying out text](../api/accessors.md#laying-out-text) has the
+formula. A terminal that wants cells side by side should ask [whether the font
+is a plain grid](../api/accessors.md#is-this-font-a-plain-grid).
+
+**Check the encoding.** kashi takes a PCF's codes as Unicode. A font named
+`…-iso10646-1`, `…-iso8859-1` or `…-iso646…` fits that. Others (KOI8-R, JIS,
+`fontspecific` symbols) load, but their glyphs answer to the wrong codepoints
+until you [attach a table](../api/attach.md).
+
 > **Addressing**: `kashi_font_row` / `kashi_font_ptr` resolve the
 > codepoint through the font's `PCF_BDF_ENCODINGS` table (built at
 > load time). An unencoded codepoint returns `0` (blank), never a
@@ -73,30 +84,37 @@ a wider row.
 
 ## What kashi accepts (the PCF subset)
 
-kashi's PCF parser handles the **console-bitmap-font subset** —
-uniform-cell fonts. Specifically:
+Bitmap fonts whose glyphs fit one cell of at most 32 × 32 pixels, fixed-pitch
+or proportional. Specifically:
 
 - **Magic** `0x01 'f' 'c' 'p'` (the X11 `PCF_FILE_VERSION` u32).
 - **Table-of-contents** with up to 64 entries.
 - **Required tables**: `PCF_METRICS` (0x04), `PCF_BITMAPS` (0x08),
   `PCF_BDF_ENCODINGS` (0x20). Any missing → `KASHI_EFORMAT`.
-- **Ignored tables**: `PCF_PROPERTIES`, `PCF_ACCELERATORS`,
+- **Optional table**: `PCF_ACCELERATORS` (0x02), for the line's ascent and
+  descent (1.5.0). It counts only between the TOC and `PCF_METRICS`, where
+  `bdftopcf` puts it.
+- **Ignored tables**: `PCF_PROPERTIES`,
   `PCF_INK_METRICS`, `PCF_SWIDTHS`, `PCF_GLYPH_NAMES`,
   `PCF_BDF_ACCELERATORS`. Their TOC entries are walked past without
   parsing the bodies.
 
-### Strict uniform metrics
+### Glyphs with their own box
 
-Every glyph's `(left_sb, right_sb, char_width, ascent, descent)`
-must match a single reference (the first glyph's). A mismatch →
-`KASHI_EFORMAT`. This is the PCF analog of the BDF strict-BBX
-policy. Glyph width = `right_sb - left_sb`, glyph height =
-`ascent + descent`. A font that mixes 8- and 16-pixel glyphs, as GNU
-Unifont does, is refused.
+A PCF gives each glyph `(left_sb, right_sb, char_width, ascent, descent)`: a
+box around its ink, `right_sb - left_sb` wide and `ascent + descent` high,
+where it lies from the pen, and its advance. Since 1.5.0 they may differ from
+glyph to glyph. Until then such a font was refused.
 
-Per-glyph kerning fonts (display fonts with overhangs) are out of
-scope for 0.7.1; see [ADR 0009](../adr/0009-pcf-import.md) for the
-rationale and the path to lifting the restriction.
+- **The cell** is the smallest box around all of them, and every glyph is
+  placed in it. It must fit 32 × 32, or the font is `KASHI_EFORMAT`.
+- **A glyph without an area** (a space) is blank and does not count for the
+  cell.
+- The cell is often smaller than the one of the BDF the PCF was made from,
+  because a PCF does not keep the BDF's `FONTBOUNDINGBOX`. The text drawn is
+  the same.
+- The low-level `kashi_pcf_parse_header` still takes uniform metrics only
+  ([`../api/parsers.md`](../api/parsers.md)).
 
 ### Both compressed and uncompressed metrics
 
@@ -146,13 +164,19 @@ A larger file is rejected (`0 - KASHI_EINVAL`)
 or device path is refused too; see
 [`../api/loading.md`](../api/loading.md#reading-font-files).
 
+For a larger file or a pipe, use `kashi_load_pcf_stream` (1.5.0): see [Loading
+from a stream](../api/loading.md#loading-from-a-stream). Unless the font is
+small, it needs the tables in `bdftopcf`'s order.
+
 ## Limits and posture
 
-- **Validation-first**: magic, TOC, table bounds, metric uniformity,
+- **Validation-first**: magic, TOC, table bounds, glyph boxes,
   glyph_count consistency across METRICS and BITMAPS — all checked
   before any glyph byte is read. Since 1.3.1 so is every glyph's offset,
-  and that the encodings map something, so a font that cannot load
-  allocates nothing.
+  and that the encodings map something, so a font in a buffer that cannot load
+  allocates nothing. (`kashi_load_pcf_file` keeps the bytes it read. A stream's glyphs come before its encodings, so a stream
+  that is refused can have used memory:
+  [Loading from a stream](../api/loading.md#loading-from-a-stream).)
 - The parser (`src/font_pcf.cyr`) is heapless and dependency-free
   (`cyrius vet` → "no dependencies").
 - Fuzzed in `tests/kashi.fcyr` (5,000 rounds of random bytes and of
@@ -175,7 +199,8 @@ or device path is refused too; see
 | **File cap** | 256 KiB | 4 MiB | 4 MiB |
 | **Codepoint map** | PSF1 LE-u16 / PSF2 UTF-8 | per-glyph `ENCODING <int>` | `PCF_BDF_ENCODINGS` 2D table |
 | **Ligatures** | yes — `kashi_font_seq_glyph` (ADR 0005) | no | no |
-| **Metrics** | uniform header | strict BBX match (ADR 0008) | strict uniform (ADR 0009) |
+| **Glyph boxes** | uniform | placed in the font's cell | placed in the cell around them all |
+| **Advance, baseline** | not in the format | `DWIDTH`, `FONT_ASCENT`, … | `PCF_METRICS`, `PCF_ACCELERATORS` |
 | **Use when** | shipping the font compiled-in or to a kernel | loading from an X11 source distribution | loading what X servers / pre-built bitmap fonts ship |
 
 If a font is available in multiple formats, prefer PSF (smallest,

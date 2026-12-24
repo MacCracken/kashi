@@ -1,0 +1,334 @@
+# kashi — the kbd text-table grammar of kashi_attach_unicode_text: glyph
+# ranges and comma-joined sequences (1.5.0). `cyrius test
+# tests/text_tables.tcyr` runs it on its own. The single-codepoint lines are
+# covered by api_rules.tcyr and maps.tcyr.
+
+include "src/lib.cyr"
+
+# An 8x1 font of `n` glyphs.
+fn tt_font(n) {
+    var d = alloc(n);
+    var i = 0;
+    while (i < n) { store8(d + i, i); i = i + 1; }
+    return kashi_register_font(8, 1, d, n);
+}
+
+fn tt_rc(id, s) { return kashi_attach_unicode_text(id, s, strlen(s)); }
+
+# The text of a longer table, line by line: tt_line("...") adds one, and
+# tt_end(id) attaches them all and starts over.
+var _tt_buf[256];
+var _tt_len = 0;
+
+fn tt_line(s) {
+    memcpy(&_tt_buf + _tt_len, s, strlen(s));
+    _tt_len = _tt_len + strlen(s);
+    store8(&_tt_buf + _tt_len, 0x0A);
+    _tt_len = _tt_len + 1;
+    return 0;
+}
+
+fn tt_end(id) {
+    var n = _tt_len;
+    _tt_len = 0;
+    return kashi_attach_unicode_text(id, &_tt_buf, n);
+}
+
+# The glyph `cp` draws, or 0 - 1.
+fn tt_glyph(id, cp) {
+    var p = kashi_font_ptr(id, cp);
+    if (p == 0) { return 0 - 1; }
+    return p - kashi_rt_glyph_ptr(id, 0);
+}
+
+fn tt_seq(id, a, b, c, n) {
+    var q[24];
+    store64(&q, a);
+    store64(&q + 8, b);
+    store64(&q + 16, c);
+    return kashi_font_seq_glyph(id, &q, n);
+}
+
+# How many of the codepoints lo..hi resolve.
+fn tt_mapped(id, lo, hi) {
+    var n = 0;
+    while (lo <= hi) {
+        if (kashi_font_ptr(id, lo) != 0) { n = n + 1; }
+        lo = lo + 1;
+    }
+    return n;
+}
+
+# `s` must be refused on its own, and also between good lines, where a
+# reader that lost its place could carry on.
+fn tt_bad(id, s, what) {
+    assert_eq(tt_rc(id, s), 0 - KASHI_EFORMAT, what);
+    tt_line("# a comment first");
+    tt_line(s);
+    tt_line("0x2 U+0050");
+    assert_eq(tt_end(id), 0 - KASHI_EFORMAT, what);
+    return 0;
+}
+
+# `s` maps nothing the font has. Beside a good line it is no error.
+fn tt_nothing(id, s, what) {
+    assert_eq(tt_rc(id, s), 0 - KASHI_EFORMAT, what);
+    return 0;
+}
+
+fn t_idem() {
+    test_group("a range with idem");
+    var id = tt_font(256);
+    assert_eq(tt_rc(id, "0x20-0x7e\tidem\n"), KASHI_OK, "kbd's own form attaches");
+    assert_eq(tt_mapped(id, 0, 0x2FF), 95, "95 codepoints map");
+    assert_eq(tt_glyph(id, 0x20), 0x20, "the first");
+    assert_eq(tt_glyph(id, 0x7E), 0x7E, "the last");
+    assert_eq(tt_glyph(id, 0x7F), 0 - 1, "not the one after");
+    assert_eq(tt_rc(id, "0x41-0x41 idem"), KASHI_OK, "one glyph, no newline");
+    assert_eq(tt_mapped(id, 0, 0x2FF), 1, "maps one codepoint");
+    assert_eq(tt_rc(id, "0x0-0x0 idem\n"), KASHI_OK, "a range of glyph 0 alone");
+    assert_eq(tt_glyph(id, 0), 0, "maps U+0000");
+    assert_eq(tt_rc(id, " \t0X1-0X3  \t idem \t# all\r\n"), KASHI_OK, "blanks, 0X, a comment, CRLF");
+    assert_eq(tt_mapped(id, 0, 0x2FF), 3, "maps three");
+    assert_eq(tt_rc(id, "0x1- 0x2 idem#c\n"), KASHI_OK, "a blank after the '-', a comment right after idem");
+    assert_eq(tt_mapped(id, 0, 0x2FF), 2, "maps two");
+    return 0;
+}
+
+fn t_ranges() {
+    test_group("a range with a codepoint range");
+    var id = tt_font(256);
+    assert_eq(tt_rc(id, "0x80-0x8f U+0410-U+041F\n"), KASHI_OK, "attaches");
+    assert_eq(tt_glyph(id, 0x410), 0x80, "first to first");
+    assert_eq(tt_glyph(id, 0x41F), 0x8F, "last to last");
+    assert_eq(tt_mapped(id, 0, 0x7FF), 16, "sixteen in all");
+    assert_eq(tt_rc(id, "0x1-0x2 U+41 - U+42 # blanks round the dash\n"), KASHI_OK, "blanks round the second '-'");
+    assert_eq(tt_glyph(id, 0x42), 2, "read");
+    assert_eq(tt_rc(id, "0x0-0x1 U+D7FE-U+D7FF\n"), KASHI_OK, "up to the surrogates");
+    assert_eq(tt_rc(id, "0x0-0x1 U+E000-U+E001\n"), KASHI_OK, "from after them");
+    assert_eq(tt_rc(id, "0x0-0x1 U+10FFFE-U+10FFFF\n"), KASHI_OK, "up to the last codepoint");
+    assert_eq(tt_glyph(id, 0x10FFFF), 1, "mapped");
+    # Of a codepoint named twice the highest glyph stays, whatever the order.
+    assert_eq(tt_rc(id, "0x20-0x7e idem\n0x5 U+0041\n0x90 U+0042\n"), KASHI_OK, "single lines beside a range");
+    assert_eq(tt_glyph(id, 0x41), 0x41, "a lower glyph does not replace the range's");
+    assert_eq(tt_glyph(id, 0x42), 0x90, "a higher one does");
+    return 0;
+}
+
+fn t_range_past_font() {
+    test_group("a range past the end of the font");
+    var id = tt_font(16);
+    assert_eq(tt_rc(id, "0x8-0xff idem\n"), KASHI_OK, "attaches");
+    assert_eq(tt_mapped(id, 0, 0x1FF), 8, "only the glyphs the font has");
+    assert_eq(tt_rc(id, "0xf-0x100e U+1000-U+1FFF\n"), KASHI_OK, "one glyph of 4096");
+    assert_eq(tt_glyph(id, 0x1000), 15, "the first");
+    assert_eq(tt_glyph(id, 0x1001), 0 - 1, "and no other");
+    tt_nothing(id, "0x10-0xff idem\n", "all of it past the end: the table maps nothing");
+    tt_nothing(id, "0x10-0x10 idem\n", "the first glyph past it");
+    assert_eq(tt_glyph(id, 0x1000), 15, "the previous map is kept");
+    tt_bad(id, "0x10-0x10ffff U+0-U+10FFEF\n0x3 U+41\n", "surrogates count past the end too");
+    return 0;
+}
+
+fn t_range_errors() {
+    test_group("malformed ranges");
+    var id = tt_font(256);
+    assert_eq(tt_rc(id, "0x7 U+0041\n"), KASHI_OK, "a map to keep");
+    tt_bad(id, "0x5-0x4 idem\n", "backwards");
+    tt_bad(id, "0x5-0x4 U+42-U+41\n", "both backwards");
+    tt_bad(id, "0x1-0x2 U+42-U+41\n", "codepoints backwards");
+    tt_bad(id, "0x1-0x2 U+41-U+43\n", "one codepoint too many");
+    tt_bad(id, "0x1-0x3 U+41-U+42\n", "one too few");
+    tt_bad(id, "0x1-0x3 U+41\n", "a single codepoint for a range (psfaddtable refuses it too)");
+    tt_bad(id, "0x1-0x2 U+41 U+42\n", "a list for a range");
+    tt_bad(id, "0x1-0x2 U+41-0x42\n", "no U+ after the '-'");
+    tt_bad(id, "0x1-0x1 U+41-x\n", "nothing readable after the second '-'");
+    tt_bad(id, "0x1-0x2\n", "nothing after the range");
+    tt_bad(id, "0x1-0x2 # comment\n", "only a comment after it");
+    tt_bad(id, "0x1- idem\n", "no last index");
+    tt_bad(id, "0x1-2 idem\n", "last index without 0x");
+    tt_bad(id, "0x1-0x idem\n", "last index without digits");
+    tt_bad(id, "0x1 -0x2 idem\n", "a blank before the first '-'");
+    tt_bad(id, "0x1-0x2-0x3 idem\n", "three indices");
+    tt_bad(id, "0x1 idem\n", "idem without a range");
+    tt_bad(id, "0x1-0x2 ide\n", "ide");
+    tt_bad(id, "0x1-0x2 ide", "ide, end of text");
+    tt_bad(id, "0x1-0x2 idemx\n", "idemx");
+    tt_bad(id, "0x1-0x2 IDEM\n", "IDEM");
+    tt_bad(id, "0x1-0x2 idem U+41\n", "a codepoint after idem");
+    tt_bad(id, "0x1-0x2 U+41-U+42 U+50\n", "a codepoint after a range");
+    tt_bad(id, "0x1-0x2 U+41-U+42, U+50\n", "a sequence after a range");
+    tt_bad(id, "0x1-0x2 U+D7FF-U+D800\n", "into the surrogates");
+    tt_bad(id, "0x1-0x2 U+DFFF-U+E000\n", "out of them");
+    tt_bad(id, "0x1-0x802 U+D7FF-U+E000\n", "across them");
+    tt_bad(id, "0x1-0x2 U+10FFFF-U+110000\n", "past U+10FFFF");
+    tt_bad(id, "0xd7ff-0xe000 idem\n", "idem across the surrogates");
+    tt_bad(id, "0xd800-0xd800 idem\n", "idem on the first surrogate");
+    tt_bad(id, "0xdfff-0xdfff idem\n", "idem on the last");
+    tt_bad(id, "0x110000-0x110000 idem\n", "idem past U+10FFFF");
+    tt_bad(id, "0x1-0x0000000000002 idem\n", "a 13-digit last index");
+    tt_bad(id, "0x8 U+42\n0x1-0x2 oops\n", "a good line before it does not count");
+    assert_eq(tt_glyph(id, 0x41), 7, "the map is still the one it had");
+    assert_eq(tt_mapped(id, 0, 0x2FF), 1, "all of it");
+    return 0;
+}
+
+# A line of 14 bytes can name 65,536 glyphs. The ranges of one table may add
+# up to 262,144, which leaves room for four whole maps of the largest font.
+fn t_range_total() {
+    test_group("how many glyphs a table's ranges may cover");
+    var id = tt_font(65536);
+    tt_line("0x0-0xd7ff idem");
+    tt_line("0xe000-0xffff idem");
+    tt_line("0x0-0xffff U+10000-U+1FFFF");
+    tt_line("0x0-0xffff U+20000-U+2FFFF");
+    tt_line("0x0-0xffff U+30000-U+3FFFF");
+    tt_line("0x0-0x7ff U+40000-U+407FF");
+    var before = alloc_used();
+    assert_eq(tt_end(id), KASHI_OK, "262,144 attach");
+    assert_eq(alloc_used() - before, 262144 * 16, "and take 16 bytes each");
+    assert_eq(kashi_font_ptr(id, 0x1FFFF), kashi_rt_glyph_ptr(id, 0xFFFF), "the last glyph");
+    assert_eq(kashi_font_ptr(id, 0x407FF), kashi_rt_glyph_ptr(id, 0x7FF), "the last line");
+    tt_line("0x0-0xffff U+10000-U+1FFFF");
+    tt_line("0x0-0xffff U+20000-U+2FFFF");
+    tt_line("0x0-0xffff U+30000-U+3FFFF");
+    tt_line("0x0-0xffff U+40000-U+4FFFF");
+    tt_line("0x0-0x0 idem");
+    before = alloc_used();
+    assert_eq(tt_end(id), 0 - KASHI_EFORMAT, "one more is refused");
+    assert_eq(alloc_used(), before, "before anything is allocated");
+    # What the font does not have costs nothing and is not counted.
+    var small = tt_font(4);
+    var b = alloc(65536);
+    var p = 0;
+    while (p + 27 <= 65536) {
+        memcpy(b + p, "0x4-0xffff U+10004-U+1FFFF\n", 27);
+        p = p + 27;
+    }
+    assert_eq(kashi_attach_unicode_text(small, b, p), 0 - KASHI_EFORMAT, "2,427 ranges past the font map nothing");
+    memcpy(b, "0x2-0xffff U+10002-U+1FFFF\n", 27);
+    assert_eq(kashi_attach_unicode_text(small, b, p), KASHI_OK, "and do not count");
+    assert_eq(tt_glyph(small, 0x10003), 3, "beside one that maps two");
+    return 0;
+}
+
+fn t_sequences() {
+    test_group("comma-joined sequences");
+    var id = tt_font(64);
+    var before = alloc_used();
+    assert_eq(tt_rc(id, "0x5 U+0041, U+0300\n"), KASHI_OK, "attaches");
+    assert_eq(alloc_used() - before, 48 + 2 * 8, "one record with its sort scratch, two codepoints");
+    assert_eq(tt_seq(id, 0x41, 0x300, 0, 2), 5, "the sequence is glyph 5");
+    assert_eq(tt_glyph(id, 0x41), 0 - 1, "its first codepoint alone is not mapped");
+    assert_eq(tt_seq(id, 0x41, 0, 0, 1), 0 - 1, "nor a sequence of one");
+    tt_line("0x1 U+0041 U+0041,U+0300 U+00C0 U+0041,\t U+030A, U+0301#x");
+    tt_line("0x2 U+0042");
+    assert_eq(tt_end(id), KASHI_OK, "psfgettable's mix of both");
+    assert_eq(tt_glyph(id, 0x41), 1, "a single before them");
+    assert_eq(tt_glyph(id, 0xC0), 1, "and between them");
+    assert_eq(tt_glyph(id, 0x42), 2, "and on the next line");
+    assert_eq(tt_seq(id, 0x41, 0x300, 0, 2), 1, "no blank after the comma");
+    assert_eq(tt_seq(id, 0x41, 0x30A, 0x301, 3), 1, "three codepoints");
+    assert_eq(tt_seq(id, 0x41, 0x30A, 0, 2), 0 - 1, "not its first two");
+    assert_eq(tt_mapped(id, 0, 0x3FF), 3, "no codepoint maps because a sequence holds it");
+    # Lines in any order: the highest glyph wins, as everywhere.
+    tt_line("0x9 U+61, U+62");
+    tt_line("0x3 U+61, U+62");
+    tt_line("0x7 U+61, U+62");
+    tt_line("0x4 U+61, U+61");
+    assert_eq(tt_end(id), KASHI_OK, "one sequence on three lines");
+    assert_eq(tt_seq(id, 0x61, 0x62, 0, 2), 9, "is the highest glyph");
+    assert_eq(tt_seq(id, 0x61, 0x61, 0, 2), 4, "its neighbour is not disturbed");
+    # Glyphs the font does not have.
+    tt_line("0x40 U+61, U+62, U+63");
+    tt_line("0x3f U+63, U+64");
+    tt_line("0x41 U+65, U+66");
+    assert_eq(tt_end(id), KASHI_OK, "sequences past the font are skipped");
+    assert_eq(tt_seq(id, 0x61, 0x62, 0x63, 3), 0 - 1, "not mapped");
+    assert_eq(tt_seq(id, 0x63, 0x64, 0, 2), 63, "the one it has is");
+    tt_nothing(id, "0x40 U+61, U+62\n", "only sequences past the font: maps nothing");
+    # A map of single codepoints takes the list of the one before with it.
+    assert_eq(tt_rc(id, "0x1 U+41\n"), KASHI_OK, "a table without sequences");
+    assert_eq(tt_seq(id, 0x63, 0x64, 0, 2), 0 - 1, "clears the sequence list");
+    return 0;
+}
+
+fn t_sequence_errors() {
+    test_group("malformed sequences");
+    var id = tt_font(64);
+    assert_eq(tt_rc(id, "0x5 U+0041, U+0300\n"), KASHI_OK, "a map to keep");
+    tt_bad(id, "0x1 U+41,\n", "nothing after the comma");
+    tt_bad(id, "0x1 U+41,", "nothing after it, end of text");
+    tt_bad(id, "0x1 U+41, # U+42\n", "a comment after it");
+    tt_bad(id, "0x1 U+41,, U+42\n", "two commas");
+    tt_bad(id, "0x1 , U+42\n", "a comma first");
+    tt_bad(id, "0x1, U+42\n", "a comma after the index");
+    tt_bad(id, "0x1 U+41 , U+42\n", "a blank before it");
+    tt_bad(id, "0x1 U+41, 42\n", "no U+ after it");
+    tt_bad(id, "0x1 U+41, U+D800\n", "a surrogate in it");
+    tt_bad(id, "0x1 U+41, U+110000\n", "past U+10FFFF");
+    tt_bad(id, "0x1 U+41, U+42-U+43\n", "a range in it");
+    tt_bad(id, "0x99 U+41,\n0x1 U+43\n", "malformed for a glyph the font does not have");
+    assert_eq(tt_seq(id, 0x41, 0x300, 0, 2), 5, "the map is still the one it had");
+    return 0;
+}
+
+# The same table as PSF2 bytes and as text gives the same map: what
+# psfgettable prints of a font can be attached in place of its table.
+fn t_same_as_binary() {
+    test_group("text and binary tables agree");
+    var bin[32];
+    # glyph 0: A, <A B>, <A B C>; glyph 1: D; glyph 2: nothing; glyph 3: c, <B c>
+    store8(&bin + 0, 0x41); store8(&bin + 1, 0xFE); store8(&bin + 2, 0x41); store8(&bin + 3, 0x42);
+    store8(&bin + 4, 0xFE); store8(&bin + 5, 0x41); store8(&bin + 6, 0x42); store8(&bin + 7, 0x43);
+    store8(&bin + 8, 0xFF); store8(&bin + 9, 0x44); store8(&bin + 10, 0xFF); store8(&bin + 11, 0xFF);
+    store8(&bin + 12, 0x63); store8(&bin + 13, 0xFE); store8(&bin + 14, 0x42); store8(&bin + 15, 0x63);
+    store8(&bin + 16, 0xFF);
+    var a = tt_font(4);
+    var b = tt_font(4);
+    assert_eq(kashi_attach_unicode_table(a, &bin, 17, KASHI_PSF_KIND_PSF2), KASHI_OK, "binary attaches");
+    tt_line("#\n# Character table extracted from font\n#");
+    tt_line("0x000\tU+0041 U+0041, U+0042 U+0041, U+0042, U+0043");
+    tt_line("0x001\tU+0044\n0x002\t");
+    tt_line("0x003\tU+0063 U+0042, U+0063");
+    assert_eq(tt_end(b), KASHI_OK, "text attaches");
+    var diff = 0;
+    var cp = 0;
+    while (cp < 0x80) {
+        if (tt_glyph(a, cp) != tt_glyph(b, cp)) { diff = diff + 1; }
+        cp = cp + 1;
+    }
+    var x = 0x40;
+    while (x < 0x68) {
+        var y = 0x40;
+        while (y < 0x68) {
+            if (tt_seq(a, x, y, 0, 2) != tt_seq(b, x, y, 0, 2)) { diff = diff + 1; }
+            if (tt_seq(a, x, y, 0x43, 3) != tt_seq(b, x, y, 0x43, 3)) { diff = diff + 1; }
+            y = y + 1;
+        }
+        x = x + 1;
+    }
+    assert_eq(diff, 0, "every codepoint and sequence answers alike");
+    assert_eq(tt_seq(b, 0x41, 0x42, 0x43, 3), 0, "and they answer");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    kashi_font_init();
+    t_idem();
+    t_ranges();
+    t_range_past_font();
+    t_range_errors();
+    t_range_total();
+    t_sequences();
+    t_sequence_errors();
+    t_same_as_binary();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
+}
+
+var r = main();
+syscall(SYS_EXIT, r);

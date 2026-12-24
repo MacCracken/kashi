@@ -1,6 +1,6 @@
 # Getting started with kashi
 
-> **Last Updated**: 2026-12-23 (1.4.0 — the extension block's new cells and the aliases; 1.3.1 — the pin at cyrius 6.7.24, `[test]` modules, the installer, the suites, `tag` lines; 1.3.0 — `tag` lines, the test suites; 1.2.2 — `tag` lines; 1.2.1 — the pin at cyrius 6.7.18, `tag`
+> **Last Updated**: 2026-12-23 (1.5.0 — `tag` lines, six stdlib modules, the suites; 1.4.0 — the extension block's new cells and the aliases; 1.3.1 — the pin at cyrius 6.7.24, `[test]` modules, the installer, the suites, `tag` lines; 1.3.0 — `tag` lines, the test suites; 1.2.2 — `tag` lines; 1.2.1 — the pin at cyrius 6.7.18, `tag`
 > lines bumped, the consumer-`path` description matches the stack; 1.2.0 —
 > the 6.7.6 local-`path` rule; 1.1.1 — glyph buffers right-sized, a
 > bare `cyrius test` runs both suites; 1.1.0 — Unicode
@@ -32,7 +32,7 @@ that file is the one the kernel takes.
 
 - Nothing else. kashi has no git-deps. Its only dependencies are stdlib
   modules, which `cyrius deps` vendors into the (gitignored) `lib/`
-  directory: five that the library face calls (`cyrius.cyml [deps].stdlib`)
+  directory: six that the library face calls (`cyrius.cyml [deps].stdlib`)
   and three that only the tests, benchmarks and fuzz harness get
   (`[test].stdlib`).
 
@@ -62,8 +62,10 @@ checks). Then comes every `tests/*.tcyr`:
   the Unicode → cell map, file round-trips;
 - since 1.3.0, the hardening suites `maps`, `parsers`, `pcf_formats` and
   `files`: ~810 more;
-- since 1.3.1, `psf_rules`, `bdf_rules`, `pcf_rules` and `api_rules`, ~350:
-  what each parser and the registry must refuse, one rule at a time.
+- since 1.3.1, `psf_rules`, `bdf_rules`, `pcf_rules` and `api_rules`, ~470:
+  what each parser and the registry must refuse, one rule at a time;
+- since 1.5.0, `own_box`, `streams` and `text_tables`, ~930: proportional fonts
+  read back pixel by pixel, loads from a read function, ranges and sequences.
 
 Each file must end in an "N passed, 0 failed" summary. `cyrius test
 src/test.cyr` or `cyrius test tests/maps.tcyr` runs one alone. CI also runs
@@ -119,7 +121,7 @@ sibling checkout is an optional dev override that most keep commented out):
 ```toml
 [deps.kashi]
 git     = "https://github.com/MacCracken/kashi.git"
-tag     = "1.4.0"
+tag     = "1.5.0"
 path    = "../kashi"                  # optional; on cyrius >= 6.7.6, only under --local
 modules = ["src/font_data.cyr"]       # vendored as lib/kashi_font_data.cyr
 ```
@@ -231,8 +233,9 @@ whatever comes back, so this is the trust boundary — see `SECURITY.md`.
 ### Consume it
 
 `cyrius distlib` folds the `[lib]` module list into a single file,
-`dist/kashi.cyr`, and writes `dist/kashi.deps` beside it naming the five
-stdlib leaves the fold needs (`syscalls`, `vec`, `alloc`, `string`, `io`). That bundle is what a consumer declares —
+`dist/kashi.cyr`, and writes `dist/kashi.deps` beside it naming the six
+stdlib leaves the fold needs (`syscalls`, `vec`, `alloc`, `string`, `io`,
+`fnptr`). That bundle is what a consumer declares —
 **not** `src/lib.cyr`, whose `include "src/font_data.cyr"` is a path
 relative to kashi's own root and cannot resolve once vendored (ADR 0001,
 amendment):
@@ -240,7 +243,7 @@ amendment):
 ```toml
 [deps.kashi]
 git     = "https://github.com/MacCracken/kashi.git"
-tag     = "1.4.0"
+tag     = "1.5.0"
 path    = "../kashi"
 modules = ["dist/kashi.cyr"]          # vendored as lib/kashi.cyr
 ```
@@ -293,8 +296,8 @@ kbd installs that font compressed, so decompress it first:
 `gunzip -c /usr/share/kbd/consolefonts/default8x16.psfu.gz > default8x16.psfu`.
 
 Runtime fonts get ids `≥ KASHI_RT_FONT_BASE` (`3`), in load order. Every
-loader — `kashi_load_psf` / `_bdf` / `_pcf`, their `_file` variants, and
-`kashi_register_font` — returns a font id on success or a **negative**
+loader — `kashi_load_psf` / `_bdf` / `_pcf`, their `_file` and `_stream`
+variants, and `kashi_register_font` — returns a font id on success or a **negative**
 `0 - <KashiResult>` on failure, so `if (id < 0)` is the whole error check.
 
 Format specifics, accepted subsets, and caps are in the per-format guides:
@@ -347,7 +350,11 @@ precedents; follow their shape.
    branch there, and one in `kashi_glyph_row_byte` if your stride is above 1.
    A branch missed in `kashi_glyph_ptr`, `_row` or `_row_byte` fails the fuzz
    harness's core contract; one missed in a metadata accessor fails
-   `src/test.cyr`'s "rows match the metadata" group.
+   `src/test.cyr`'s "rows match the metadata" group. In `src/lib.cyr`, add the
+   id to `_kashi_font_met`: the font's baseline and ascent (equal for a
+   built-in) and its descent, together the cell's height. Without that
+   `kashi_font_baseline`, `_ascent` and `_descent` answer 0 for it, and
+   `tests/own_box.tcyr` fails.
 5. **Fidelity.** Pin the bytes in `src/test.cyr` the way the VGA `'A'` rows
    are pinned — byte-for-byte against the source table. The built-in tables
    are load-bearing; a glyph that drifts from what agnos renders is a bug
@@ -403,7 +410,7 @@ codegen changed what the font says — stop there. The full procedure is in
 A new storage model, any change at the freestanding boundary, a new
 built-in font, a new format, or anything that touches the frozen surface.
 Use [`../adr/template.md`](../adr/template.md); the index in
-[`../adr/README.md`](../adr/README.md) lists the thirteen so far.
+[`../adr/README.md`](../adr/README.md) lists the fourteen so far.
 
 ## Where to go next
 
@@ -413,5 +420,5 @@ Use [`../adr/template.md`](../adr/template.md); the index in
   two faces exist, and the 1.0.6 amendment on consuming the library one.
 - [`../benchmarks.md`](../benchmarks.md) — what the accessors cost.
 - [`../../SECURITY.md`](../../SECURITY.md) and [`../audit/`](../audit/) —
-  the bounds contract and the six audits behind it.
+  the bounds contract and the seven audits behind it.
 - [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md) — the rules of the road.

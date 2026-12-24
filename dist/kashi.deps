@@ -5,3 +5,4 @@ vec
 alloc
 string
 io
+fnptr

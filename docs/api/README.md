@@ -25,11 +25,15 @@
 > answered `0` have a glyph
 > ([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)). It also corrected
 > 86 glyphs of the CGA 8×8's high half, an exception to the freeze
-> ([core.md, Stability](core.md#stability)).
+> ([core.md, Stability](core.md#stability)). 1.5.0 (2026-12-23) added nine
+> functions and one enum group. BDF and PCF fonts whose glyphs have boxes of
+> their own load now instead of being refused, and text tables may use ranges
+> and sequences ([ADR 0014](../adr/0014-own-boxes-metrics-and-streams.md)).
+> Every font that loaded before gives the same glyphs.
 
-This is the full reference for kashi's public surface — 44 public
+This is the full reference for kashi's public surface — 53 public
 functions and 21 enum groups across two faces (freestanding + library).
-(`src/` declares 46 `fn kashi_*`; the other two are the init-time
+(`src/` declares 55 `fn kashi_*`; the other two are the init-time
 `kashi_fset8` / `kashi_fset16` packers, internal — see below.) For
 narrative how-tos see [`docs/guides/`](../guides/); for the *why*
 behind design choices see [`docs/adr/`](../adr/).
@@ -69,11 +73,11 @@ programs (the demo binary does it) — just don't try to call
 | File | Surface | Symbols |
 |---|---|---|
 | [`core.md`](core.md) | Freestanding (kernel-safe) | 12 functions + 3 font IDs + 3 CP437 range + 3 extension constants |
-| [`loading.md`](loading.md) | Runtime font loading | 7 load/register functions |
-| [`accessors.md`](accessors.md) | Reading loaded fonts | 14 accessor + metadata functions (13 entries — the active-font get/set pair shares one) |
+| [`loading.md`](loading.md) | Runtime font loading | 10 load/register functions |
+| [`accessors.md`](accessors.md) | Reading loaded fonts, laying out text | 20 accessor, layout + metadata functions |
 | [`attach.md`](attach.md) | Sidecar Unicode tables | 4 attach functions |
 | [`parsers.md`](parsers.md) | Low-level parser primitives | 7 parser functions + 5 struct shapes |
-| [`codes.md`](codes.md) | Result codes + constants | 21 enum groups |
+| [`codes.md`](codes.md) | Result codes + constants | 21 enum groups, and the internal `_KashiRtRec` |
 
 ## Stability promise
 
@@ -139,6 +143,8 @@ The exceptions:
   `kashi_set_active_font` return `KASHI_OK` or `0 - <code>`.
 - `kashi_pcf_cp_to_idx` and `kashi_font_seq_glyph` return an index, or
   `0 - 1` on a miss.
+- `kashi_font_origin_x` and `kashi_font_baseline` return pixels and can be
+  negative.
 - `kashi_psf_uni_token` writes its result through `out` and always
   returns 0.
 

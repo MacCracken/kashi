@@ -6,6 +6,7 @@
 - a glyph's outcome is a `BG_KIND` field (OK / SKIP / END), not sentinel codepoints in `BG_CP`;
 - a `STARTCHAR` with no `ENCODING` line fails the parse (`KASHI_BDF_EFORMAT`) rather than being skipped. Only `ENCODING -1` and out-of-range codepoints are skipped.)
 **Date**: 2026-05-28
+**Amended by**: [ADR 0014](0014-own-boxes-metrics-and-streams.md) (1.5.0): `kashi_load_bdf` places a glyph with its own `BBX` in the cell. The strict-BBX rule below holds for `kashi_bdf_next_glyph` only.
 **Refines / extends**: [ADR 0002](0002-runtime-font-registry.md) (uses the
 same runtime registry and unified accessor dispatch),
 [ADR 0003](0003-codepoint-addressing-runtime-fonts.md) (uses the same

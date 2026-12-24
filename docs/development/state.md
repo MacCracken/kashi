@@ -1,13 +1,33 @@
 # kashi — Current State
 
-> **Last refresh**: 2026-12-23 (**1.4.0** — 44 more glyphs and 91 aliases;
-> cyrius 6.7.24) |
+> **Last refresh**: 2026-12-23 (**1.5.0** — proportional BDF and PCF fonts,
+> streams, full text tables; cyrius 6.7.24) |
 > **Refresh cadence**: bumped every release.
 >
 > CLAUDE.md is preferences/process/procedures (durable); this file is
 > **state** (volatile).
 
 ## Version
+
+**1.5.0** — Minor: loader breadth
+([ADR 0014](../adr/0014-own-boxes-metrics-and-streams.md)). Nine functions and
+one constant are new; no symbol or signature changed. The core is 1.4.0's.
+- **Fonts.** BDF and PCF glyphs may have boxes of their own. Of 2,098 real
+  fonts 1,869 load (1,013 in 1.4.0), with the pixels and advances FreeType
+  gives.
+- **Layout.** `kashi_font_advance`, `kashi_rt_glyph_advance`,
+  `kashi_font_origin_x`, `_baseline`, `_ascent`, `_descent`.
+- **Streams.** `kashi_load_{psf,bdf,pcf}_stream(read_fn, ctx)`, up to 32 MiB.
+- **Text tables.** Ranges and sequences, as in kbd's format.
+- **Audit.** 59 reports, 35 confirmed, and a second review. Five faults, none
+  in a release: a write outside the store if a PCF changes while it loads,
+  three small ones, one CI gate. The rest are test gaps and wrong statements.
+  All fixed
+  ([record](../audit/2026-12-23-audit-1.5.0.md)).
+- **Tests.** **2,889** assertions in 13 files (was 1,835 in ten).
+- **Cost.** Drawing costs what it did. A load takes 1 – 4 % longer, a small PCF
+  16 % (+3.8 µs).
+  Library 145,376 → 161,792 B, demo unchanged.
 
 **1.4.0** — Minor: Unicode coverage
 ([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)). No symbol or
@@ -44,8 +64,8 @@ glyph byte changed.
   - Fixed in the library: a ~1.4 s PSF load that 1.3.0 had introduced, heap
     kept by failed BDF and PCF loads, a forged-ctx write, BDF files that had
     lost lines loading wrong, CRLF text tables.
-  - Left open on purpose: see [`roadmap.md`](roadmap.md) (*1.5.x*,
-    *1.x.x*).
+  - Left open on purpose: see [`roadmap.md`](roadmap.md) (*1.x.x*). What was
+    *1.5.x* there shipped in 1.5.0.
 - **Tests.** **1,785** assertions in ten files (was 1,389 in six).
 - **CI.** Actions at their latest stable releases, pinned to commits;
   read-only tokens; an aarch64 leg; the freestanding files built alone;
@@ -335,7 +355,8 @@ out-of-scope; none are booked.
   Unicode table.
 - **BDF parser** — `src/font_bdf.cyr` (heapless; 0.7.0, ADR 0008).
   `kashi_bdf_parse_header` + `kashi_bdf_next_glyph` cursor pair;
-  strict-BBX, `ENCODING -1` skipped.
+  strict-BBX, `ENCODING -1` skipped. Since 1.5.0 internal siblings of the two,
+  which share their code, take any box and stop at a window's end.
 - **PCF parser** — `src/font_pcf.cyr` (heapless; 0.7.1, ADR 0009).
   `kashi_pcf_parse_header` walks the TOC + validates the three
   required tables; `kashi_pcf_decode_glyph` canonicalizes one glyph
@@ -343,7 +364,8 @@ out-of-scope; none are booked.
   as needed); `kashi_pcf_cp_to_idx` resolves codepoints via the
   BDF_ENCODINGS table. Strict-uniform-metrics, all four
   byte-order × bit-order combos, both compressed and uncompressed
-  metric layouts. `cyrius vet` → "no dependencies".
+  metric layouts. The loader's own path (1.5.0) takes each glyph's metrics.
+  `cyrius vet` → "no dependencies".
 - **Library face** — `src/lib.cyr`. Runtime font registry + the
   PSF / BDF / PCF import paths + sidecar table attachment:
   - **PSF**: `kashi_load_psf` / `kashi_load_psf_file` /
@@ -355,10 +377,16 @@ out-of-scope; none are booked.
     glyph_idx) pairs into a map sized to what the table encodes (1.3.1;
     the encoded rectangle before). Multiple codepoints may map to the
     same glyph index.
+  - **Streams** (1.5.0): `kashi_load_psf_stream` / `_bdf_stream` /
+    `_pcf_stream`, over the same loader code as memory (a *source* that is a
+    whole buffer or a window of 16 – 64 KiB). `KASHI_STREAM_CAP` 32 MiB.
+  - **Text layout** (1.5.0): origin, baseline, ascent, descent and advances,
+    for every font id. The registry record is 136 bytes (was 88).
   - **Sidecar attach** (0.7.2): `kashi_attach_unicode_table` /
     `kashi_attach_unicode_table_file` for binary PSF1/PSF2 tables;
     `kashi_attach_unicode_text` / `kashi_attach_unicode_text_file`
-    for the `psfgettable` text format. Replace semantics; runtime
+    for the kbd text format (ranges and sequences since 1.5.0). Replace
+    semantics; runtime
     font ids only (built-ins → `KASHI_EINVAL`). 256 KiB file cap
     (`KASHI_TAB_FILE_CAP`).
   - Unified **codepoint-addressed** `kashi_font_row` / `kashi_font_ptr`
@@ -375,13 +403,13 @@ out-of-scope; none are booked.
     `kashi_set_active_font` / `kashi_active_font`.
   - Scope: width 1–32 (multi-byte rows up to 4 bytes/row).
 - **Published bundle** — `dist/kashi.cyr` + `dist/kashi.deps`
-  (`cyrius distlib` over the `[lib]` modules; 4,122 lines as distlib
-  reports them, 4,148 by `wc -l`; 3,848 / 3,874 at 1.3.1). Tracked and
+  (`cyrius distlib` over the `[lib]` modules; 5,144 lines as distlib
+  reports them, 5,171 by `wc -l`; 4,122 / 4,148 at 1.4.0). Tracked and
   released since 1.0.10; what a consumer declares as
   `modules = ["dist/kashi.cyr"]`. CI fails on drift. Since 1.1.1 (cyrius
   6.6.18's distlib) it opens with a requires block, and the sidecar names
-  the same leaves: `syscalls`, `vec`, `alloc`, `string`, `io` (five since
-  1.3.0). CI fails if they differ from `[deps].stdlib`.
+  the same leaves: `syscalls`, `vec`, `alloc`, `string`, `io`, `fnptr` (five
+  from 1.3.0, six since 1.5.0). CI fails if they differ from `[deps].stdlib`.
 - **Demo** — `src/main.cyr`, renders 'A' in both 8-wide built-in fonts,
   then '…' and '�' through `kashi_cp437_from_unicode`.
 - **Example / gate** — `docs/examples/glyph_sheet.cyr`, every built-in
@@ -395,19 +423,19 @@ out-of-scope; none are booked.
 
 [`roadmap.md`](roadmap.md) holds the milestones. The hardening line (1.3.x)
 is done.
-- **1.4.x — More Unicode coverage:** superscripts and subscripts, block
+- **1.6.x — More Unicode coverage:** superscripts and subscripts, block
   elements, real heavy lines, when a consumer names a glyph.
-- **1.5.x — Loader breadth:** BDF lenient-BBX, PCF per-glyph metrics,
-  streaming loads, and the rest of the kbd text-table format, when a
-  consumer's font won't load.
-- **1.x.x:** a fourth built-in font (agnos); 6.7 syntax and word stores in
-  the core; a registry that survives `alloc_reset()`; the `fstat` reader on
-  macOS.
+- **1.7.x — Larger fonts:** cells over 32 pixels, when a consumer has a use for
+  them.
+- **1.x.x:** a thread-safe library face; one call for any font's cell size; less
+  memory for a PSF with sequences; a font's character set; a better PSF
+  baseline; a fourth built-in font (agnos); 6.7 syntax and word stores in the
+  core; a registry that survives `alloc_reset()`; the `fstat` reader on macOS.
 
 ## Build & size
 
 - Library build (`cyrius build src/lib.cyr build/kashi`): clean,
-  **145,376 B**.
+  **161,792 B**.
 - Demo (`CYRIUS_DCE=1 cyrius build src/main.cyr`): **37,560 B**.
 - History, library / demo:
 
@@ -419,7 +447,8 @@ is done.
   | 1.3.0 | 6.7.18 | 204,088 | 56,840 |
   | 1.3.0's source | 6.7.24 | 162,496 | 33,456 |
   | 1.3.1 | 6.7.24 | 137,184 | 33,464 |
-  | **1.4.0** | 6.7.24 | **145,376** | **37,560** |
+  | 1.4.0 | 6.7.24 | 145,376 | 37,560 |
+  | **1.5.0** | 6.7.24 | **161,792** | **37,560** |
 
   File sizes move in steps of 4,096 B, so 1.4.0's 5,240 B of new code shows
   as 8,192 and 4,096.
@@ -439,7 +468,7 @@ is done.
 
 ## Tests
 
-- `src/test.cyr` — 488 assertions (incl. the 13 audit regression
+- `src/test.cyr` — 491 assertions (incl. the 13 audit regression
   assertions added in 0.8.0 for findings F1, F2, F3, F5, F6, F7, F8,
   F9; F4 was cosmetic; 1.1.0 added the extension-glyph fidelity bytes,
   a Unicode spot group, and moved the out-of-range probes from `0x100`
@@ -447,7 +476,8 @@ is done.
   probes with one whole-core checksum and added the 7-assertion
   "storage" group; 1.2.2 added the 10-assertion "pcf cp_to_idx" group;
   1.3.1 made three tests able to fail for the reason they name, +10;
-  1.4.0 added the 9×16 derivation's range).
+  1.4.0 added the 9×16 derivation's range; 1.5.0 changed what a BDF glyph
+  with another box answers, +3).
   **0 failed.** A bare `cyrius test` runs it first
   (6.6.17+); on the 6.6.6 pin, through 1.1.0, it needed
   `cyrius test src/test.cyr`, and CI ran it as its own step from 1.1.0
@@ -470,15 +500,23 @@ is done.
     maps, sequences, attach, allocation failure, registry edges;
   - `tests/parsers.tcyr`, 273: the BDF / PSF / PCF / core fixes and
     validation boundaries;
-  - `tests/pcf_formats.tcyr`, 92: a 320-font PCF decode matrix against a
+  - `tests/pcf_formats.tcyr`, 94: a 320-font PCF decode matrix against a
     reference decoder in the test, and BDF at widths 1 – 32;
   - `tests/files.tcyr`, 240: the file reader on all five APIs.
 - **1.3.1's rule suites** (audit 2026-12-23), each input breaking one rule:
-  - `tests/psf_rules.tcyr`, 64; `tests/bdf_rules.tcyr`, 81;
-    `tests/pcf_rules.tcyr`, 127: what each parser must refuse;
-  - `tests/api_rules.tcyr`, 81: the registry, attach and accessor
+  - `tests/psf_rules.tcyr`, 64; `tests/bdf_rules.tcyr`, 198 (81 until 1.5.0,
+    which added the public cursor's own answers); `tests/pcf_rules.tcyr`, 127:
+    what each parser must refuse;
+  - `tests/api_rules.tcyr`, 82: the registry, attach and accessor
     argument rules, and the text-table grammar.
-- **1,835 assertions total, 0 failed** (ten files, one bare `cyrius
+- **1.5.0's suites** (ADR 0014):
+  - `tests/own_box.tcyr`, 567: fonts written from a list of glyphs as BDF and as
+    PCF, and read back from the pen, pixel by pixel; advances and line
+    metrics; what does not fit; each load from memory and from a stream;
+  - `tests/streams.tcyr`, 196: every line over a window's edge, growth, the
+    cap, what a read function can answer, no memory;
+  - `tests/text_tables.tcyr`, 168: ranges and sequences.
+- **2,889 assertions total, 0 failed** (13 files, one bare `cyrius
   test`; also under `CYRIUS_POISON=1` and under qemu-aarch64, both in CI).
 - `tests/kashi.fcyr`, the fuzz harness. No crashes; every accept path is
   bounds-safe:
@@ -493,7 +531,9 @@ is done.
     PCF (5,000; a cp above U+FFFF must miss, code 104) parsers, text tables
     (3,000), and the unified accessors (500,000);
   - round-trip oracles since 1.3.0: 600 PSF, 1,000 BDF and 1,500 PCF fonts and
-    1,000 text tables whose every answer is checked.
+    1,000 text tables whose every answer is checked. 1.5.0 adds 3,000 fonts
+    with own boxes, 2,000 tables with ranges and sequences, and a stream load
+    beside one in four of the fuzzed and own-box fonts.
 
   Since 1.3.1 it fails if its guard page cannot be set up.
 - `tests/kashi.bcyr` — see `docs/benchmarks.md`; the core hot path was
@@ -509,7 +549,9 @@ is done.
   `glyph_row` −80 %, `font_row_builtin` −67 %, `load_psf2_512` −55 %
   against 1.3.0 (nine interleaved rounds). 1.4.0:
   `font_init` +14 %, an alias or a miss +4 ns, the rest flat against 1.3.1
-  (nine interleaved rounds).
+  (nine interleaved rounds). 1.5.0: loads
+  +1 – 4 %, `load_pcf_256` +16 %, the rest flat against 1.4.0 (nine
+  interleaved rounds).
 - Glyph-sheet pin — `docs/examples/glyph_sheet.sha256`, checked in CI.
 
 ## Cleanliness (P(-1) gates)
@@ -533,8 +575,9 @@ is done.
 - `cyrius vet src/lib.cyr` — 4 deps (the four files it includes: core,
   psf, bdf, pcf), 0 untrusted, 0 missing. The 0.7.2 attach APIs and the text-tab parser are
   inline in lib.cyr (no new dependency module).
-- **Security audits** — six records in [`docs/audit/`](../audit/), the
-  latest [2026-12-23](../audit/2026-12-23-audit-1.4.0.md) (over what 1.4.0 added),
+- **Security audits** — seven records in [`docs/audit/`](../audit/), the
+  latest [2026-12-23](../audit/2026-12-23-audit-1.5.0.md) (over what 1.5.0 added),
+  [2026-12-23](../audit/2026-12-23-audit-1.4.0.md) (over what 1.4.0 added),
   [2026-12-23](../audit/2026-12-23-audit.md) (57 findings, over
   1.3.0) and [2026-10-30](../audit/2026-10-30-audit.md) (34 findings, over
   1.2.2). [`SECURITY.md`](../../SECURITY.md) keeps the trail.
@@ -558,13 +601,14 @@ No git deps. Two stdlib lists in `cyrius.cyml` since 1.3.1:
 
 | List | Modules | Who gets them |
 |---|---|---|
-| `[deps].stdlib` | `string`, `io`, `vec`, `alloc`, `syscalls` | every build, the demo, the published bundle |
+| `[deps].stdlib` | `string`, `io`, `vec`, `alloc`, `syscalls`, `fnptr` | every build, the demo, the published bundle |
 | `[test].stdlib` | `assert`, `bench`, `fmt` | `cyrius test`, `bench` and `fuzz` only |
 
 - **What the library face uses them for:** `alloc` / `vec` for the runtime
   registry and font stores, `string` for `memcpy` / `memset`, `io` and
-  `syscalls` for the five `*_file` entry points.
-- **`dist/kashi.deps`** names the same five (`cyrius distlib` derives them by
+  `syscalls` for the five `*_file` entry points, `fnptr` for a stream's read
+  function (1.5.0; it was vendored already, as a module others use).
+- **`dist/kashi.deps`** names the same six (`cyrius distlib` derives them by
   compiling the bundle), and CI fails if the two differ.
 - **`cyrius.lock`** is tracked since 1.1.1.
 - **Oldest toolchain for the bundle:** 6.6.3 on Linux and agnos, 6.6.5 on
@@ -647,6 +691,10 @@ consumer's pin. What moves is speed: a `kashi_glyph_row` call took 18 ns in
 1.3.0 on cyrius 6.7.18, 10 ns with the same source on 6.7.24, and takes 4 ns
 in 1.3.1. `dist/kashi.cyr` still builds from cyrius 6.6.3 on (6.6.5 for
 Windows).
+
+**1.5.0 for consumers** — nothing to change. All seven take the core, whose
+file is 1.4.0's byte for byte. The CHANGELOG says what a program that loads fonts
+should know: a font that loads need not be a plain grid any more.
 
 **1.4.0 for consumers** — nothing to change in how kashi is called: text
 mapped through `kashi_cp437_from_unicode` draws the new glyphs by itself. Each

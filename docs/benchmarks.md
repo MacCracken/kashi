@@ -33,6 +33,10 @@ measures the accessors in isolation:
 | `glyph_draw_row_rt` | The same glyph by 16 `kashi_font_row` calls, each looking the codepoint up again (1.3.1). |
 | `seq_glyph_512` | One `kashi_font_seq_glyph` on a two-codepoint sequence among 512 (1.3.1). |
 | `load_pcf_bmp` | Loading the `load_pcf_256` font behind an encodings table that spans U+0000 – U+FFFF, nearly all of it empty (1.3.1). |
+| `load_bdf_prop_256` | One whole load of a BDF of 256 glyphs with boxes and advances of their own (1.5.0). |
+| `load_bdf_stream_256` | The `load_bdf_256` font through `kashi_load_bdf_stream`, read from memory, so without the cost of a system call (1.5.0). |
+| `load_pcf_prop_256` | One whole load of a PCF of 256 glyphs with boxes and advances of their own (1.5.0). |
+| `font_advance_rt` | One `kashi_font_advance` on a runtime font with a map of 256 codepoints (1.5.0). |
 
 ## How to run
 
@@ -45,7 +49,63 @@ few times and take the steady-state figure; sub-microsecond ops use a
 ≥1e6-iteration batch to amortize `clock_gettime` overhead (see the
 `tests/kashi.bcyr` header).
 
-## Current — 1.4.0 (2026-12-23, cyrius 6.7.24)
+## Current — 1.5.0 (2026-12-23, cyrius 6.7.24)
+
+Host: AMD Ryzen 7 5800H, x86_64 Linux, 81 % idle (load average 3.4 to 3.5,
+three other single-threaded programs running). Two binaries, both built
+`CYRIUS_DCE=1` on 6.7.24: **1.4.0**, the tag with its own `tests/kashi.bcyr`,
+and **1.5.0**, whose bench file adds four rows. Nine interleaved rounds; the
+table gives the median of the per-op means. 1.4.0's own figures came out up to
+7 % above the ones recorded for it below.
+
+| Benchmark | 1.4.0 | 1.5.0 | Δ | iters |
+|---|---|---|---|---|
+| `glyph_row` | 4.0 ns | **4.0 ns** | 0 % | 1,000,000 |
+| `glyph_ptr` | 3.2 ns | **2.9 ns** | −9 % | 1,000,000 |
+| `scan_vga_8x16` | 14.4 µs | **13.8 µs** | −4 % | 10,000 |
+| `font_row_builtin` | 8.4 ns | **8.4 ns** | 0 % | 1,000,000 |
+| `font_row_runtime` | 18.3 ns | **17.6 ns** | −4 % | 1,000,000 |
+| `font_row_runtime_cp` | 28.4 ns | **27.6 ns** | −3 % | 1,000,000 |
+| `cp437_from_unicode_ascii` | 3.4 ns | **3.4 ns** | 0 % | 1,000,000 |
+| `cp437_from_unicode_high` | 16.3 ns | **16.1 ns** | −1 % | 1,000,000 |
+| `cp437_from_unicode_ext` | 4.9 ns | **4.7 ns** | −4 % | 1,000,000 |
+| `cp437_from_unicode_alias` | 21.3 ns | **21.1 ns** | −1 % | 1,000,000 |
+| `cp437_from_unicode_none` | 21.7 ns | **21.8 ns** | +1 % | 1,000,000 |
+| `font_row_builtin_cp` | 20.8 ns | **20.7 ns** | −1 % | 1,000,000 |
+| `font_init` | 17.7 µs | **17.7 µs** | 0 % | 10,000 |
+| `load_psf2_512` | 30.9 µs | **31.8 µs** | +3 % | 500 |
+| `load_psf2_rev_4096` | 374 µs | **383 µs** | +2 % | 20 |
+| `load_bdf_256` | 159 µs | **165 µs** | +4 % | 200 |
+| `load_pcf_256` | 23.6 µs | **27.4 µs** | +16 % | 500 |
+| `glyph_draw_ptr_rt` | 40.7 ns | **39.0 ns** | −4 % | 200,000 |
+| `glyph_draw_row_rt` | 530.0 ns | **506.0 ns** | −5 % | 50,000 |
+| `seq_glyph_512` | 97.7 ns | **95.9 ns** | −2 % | 200,000 |
+| `load_pcf_bmp` | 234 µs | **237 µs** | +1 % | 100 |
+| `load_bdf_prop_256` | – | **217 µs** | new | 200 |
+| `load_bdf_stream_256` | – | **172 µs** | new | 200 |
+| `load_pcf_prop_256` | – | **85.0 µs** | new | 500 |
+| `font_advance_rt` | – | **31.2 ns** | new | 1,000,000 |
+
+- **Loading checks and stores more.** Each glyph has a box to place in the cell
+  and an advance to keep, and every byte comes through the layer that also
+  serves streams. That is 1 to 4 % of most loads. It shows most where a load
+  was cheapest: `load_pcf_256` takes 3.8 µs more for 256 glyphs, 15 ns each.
+- **Glyphs with boxes of their own** cost more than full cells: each row is
+  assembled, shifted to its columns and checked against the cell, where
+  a full cell's rows are only copied (PCF) or decoded (BDF).
+- **From a stream**, `load_bdf_256` takes 4 % longer than from memory.
+- **Drawing, mapping and `font_init`**: the core did not change, and the
+  accessors only read a registry record that has grown. Differences of up to
+  9 % both ways are code placement.
+
+**Sizes** (x86_64, cyrius 6.7.24):
+
+| Binary | 1.4.0 | 1.5.0 |
+|---|---|---|
+| library, `build/kashi` | 145,376 B | **161,792 B** |
+| demo, DCE | 37,560 B | **37,560 B** |
+
+## Previous — 1.4.0 (2026-12-23, cyrius 6.7.24)
 
 Host: AMD Ryzen 7 5800H, x86_64 Linux (load average 3.0 to 2.8, falling). Two
 binaries, both built `CYRIUS_DCE=1` on 6.7.24 from the 1.4.0
@@ -95,7 +155,7 @@ figures came out up to 8 % above the ones recorded for it below.
 | library, `build/kashi` | 137,184 B | **145,376 B** |
 | demo, DCE | 33,464 B | **37,560 B** |
 
-## Previous — 1.3.1 (2026-12-23, cyrius 6.7.24)
+## Earlier — 1.3.1 (2026-12-23, cyrius 6.7.24)
 
 Host: AMD Ryzen 7 5800H, x86_64 Linux (load average falling from 3.0 to 2.3,
 no other heavy process). Three binaries, all built `CYRIUS_DCE=1` from the
@@ -387,6 +447,8 @@ noise — only structural shifts are called out below.
 | **1.3.1** (2026-12-23, 6.7.24) | 4 | 3 | 12,561 | 8 | 16 | 25 |
 | 1.3.1 (re-run 2026-12-23) | 4 | 3 | 13,280 | 8 | 17 | 27 |
 | **1.4.0** (2026-12-23, 6.7.24) | 4 | 3 | 13,833 | 8 | 17 | 27 |
+| 1.4.0 (re-run 2026-12-23) | 4 | 3 | 14,449 | 8 | 18 | 28 |
+| **1.5.0** (2026-12-23, 6.7.24) | 4 | 3 | 13,830 | 8 | 18 | 28 |
 
 > The 0.7.x cuts (BDF, PCF, sidecar tables) added parsers / load paths
 > but **did not touch the hot accessors**, so they aren't separately
@@ -410,8 +472,8 @@ noise — only structural shifts are called out below.
 > `1.2.1`, then `1.2.1-rerun` with `1.2.2`. Compare within a pair; the
 > later pairs ran ~3 % lower across the board. The first three 2026-12-23
 > rows are one interleaved session too (CSV versions `1.3.0-rerun`,
-> `1.3.0-on-6.7.24`, `1.3.1`); the last two are another (`1.3.1-rerun`,
-> `1.4.0`).
+> `1.3.0-on-6.7.24`, `1.3.1`); the next two are another (`1.3.1-rerun`,
+> `1.4.0`), and the last two a third (`1.4.0-rerun`, `1.5.0`).
 
 ## Structural shifts called out
 

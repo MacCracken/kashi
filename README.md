@@ -22,7 +22,8 @@ duplicate codepoints, 1,389 test assertions; 1.3.1 is a second hardening
 pass over that code, on cyrius 6.7.24, with faster accessors and loads;
 1.4.0 draws 135 more codepoints: CP437's pictures ☺ … ▼, marks such as '—',
 '×' and '✓', and aliases for other box-line styles, and corrects 86 glyphs of
-the 8×8 font). The
+the 8×8 font; 1.5.0 loads proportional BDF and PCF fonts, says where their
+glyphs go on a line, and loads from streams). The
 full surface is documented in [`docs/api/`](docs/api/); stability
 promise is in [`docs/api/README.md`](docs/api/README.md).
 
@@ -95,12 +96,18 @@ assigned in load order.
 | **PSF1 / PSF2** (Linux console) | `kashi_load_psf(buf, len)` / `kashi_load_psf_file(path)` | 256 KiB |
 | **BDF** (X11 source) | `kashi_load_bdf(buf, len)` / `kashi_load_bdf_file(path)` | 4 MiB |
 | **PCF** (X11 compiled) | `kashi_load_pcf(buf, len)` / `kashi_load_pcf_file(path)` | 4 MiB |
+| **Any of them, from a stream** (1.5.0) | `kashi_load_psf_stream` / `_bdf_stream` / `_pcf_stream(read_fn, ctx)` | 32 MiB (PSF: 256 KiB) |
 | **Raw byte tables** | `kashi_register_font(w, h, bytes, count)` | — |
 | **Sidecar Unicode tables** (psfaddtable convention) | `kashi_attach_unicode_table*` (binary) / `kashi_attach_unicode_text*` (text) | 256 KiB |
 
 All loaders return a `font_id ≥ KASHI_RT_FONT_BASE` on success or
 `0 - <KashiResult>` on failure (negative). See
 [`docs/api/loading.md`](docs/api/loading.md).
+
+A font's cell is at most 32 × 32 pixels. Since 1.5.0 BDF and PCF fonts may be
+proportional; `kashi_font_advance`, `kashi_font_origin_x`,
+`kashi_font_baseline`, `kashi_font_ascent` and `kashi_font_descent` say where
+the cells go ([Laying out text](docs/api/accessors.md#laying-out-text)).
 
 ## Quick start (freestanding core)
 
@@ -133,15 +140,16 @@ full integer range of each argument.
 ## Quick start (userland — load a PSF font)
 
 Declare the bundle as a dep and `cyrius deps` vendors it as
-`lib/kashi.cyr`, pulling the five stdlib leaves its sidecar names
-(`syscalls`, `vec`, `alloc`, `string`, `io` — `syscalls` since 1.3.0, for
-the file reader's `fstat`; since 1.1.1 the bundle also opens with
+`lib/kashi.cyr`, pulling the six stdlib leaves its sidecar names
+(`syscalls`, `vec`, `alloc`, `string`, `io`, `fnptr` — `syscalls` since 1.3.0,
+for the file reader's `fstat`, and `fnptr` since 1.5.0, for a stream's read
+function; since 1.1.1 the bundle also opens with
 the matching `include "lib/…"` lines, cyrius 6.6.18's requires block):
 
 ```toml
 [deps.kashi]
 git     = "https://github.com/MacCracken/kashi.git"
-tag     = "1.4.0"
+tag     = "1.5.0"
 modules = ["dist/kashi.cyr"]
 ```
 
@@ -215,18 +223,18 @@ land unnoticed. See [`docs/guides/getting-started.md`](docs/guides/getting-start
 ## Documentation
 
 - **[`docs/api/`](docs/api/)** — public API reference (frozen 1.0,
-  extended additively in 1.1). 6 files covering all 44 public functions
+  extended additively in 1.1 and 1.5). 6 files covering all 53 public functions
   and 21 enum groups, with signature, params, return convention, code
   example, stability note per symbol.
 - [`docs/guides/`](docs/guides/) — task-oriented how-tos: getting
   started, loading [PSF](docs/guides/loading-psf-fonts.md),
   [BDF](docs/guides/loading-bdf-fonts.md),
   [PCF](docs/guides/loading-pcf-fonts.md).
-- [`docs/adr/`](docs/adr/) — 13 architecture decisions, *why* each
+- [`docs/adr/`](docs/adr/) — 14 architecture decisions, *why* each
   major choice (the freestanding split, codepoint addressing,
   wide-glyph rows, BDF / PCF / PSF u-variant scope, the Unicode → CP437
   map, the extension glyphs and the aliases, how maps are built and files
-  read).
+  read, how proportional glyphs share a cell and streams are read).
 - [`docs/architecture/`](docs/architecture/) — non-obvious invariants
   (module-scope `var X[N]` is N u64 slots: the glyph buffers are
   byte-addressed and sized bytes ÷ 8).
@@ -235,8 +243,8 @@ land unnoticed. See [`docs/guides/getting-started.md`](docs/guides/getting-start
   verification tool).
 - [`docs/benchmarks.md`](docs/benchmarks.md) — hot-path numbers and
   the version-over-version trend.
-- [`docs/audit/`](docs/audit/) — six security audits, the latest
-  2026-12-23 (1.4.0); summaries in [`SECURITY.md`](SECURITY.md).
+- [`docs/audit/`](docs/audit/) — seven security audits, the latest
+  2026-12-23 (1.5.0); summaries in [`SECURITY.md`](SECURITY.md).
 - [`docs/development/state.md`](docs/development/state.md) — live
   state snapshot.
 - [`CHANGELOG.md`](CHANGELOG.md) — full release history.

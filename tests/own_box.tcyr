@@ -1,0 +1,1604 @@
+# kashi — glyphs with a box of their own, and the metrics text is laid out
+# with (1.5.0, ADR 0014). `cyrius test tests/own_box.tcyr` runs it on its own.
+#
+# Every font is written from a list of glyphs whose pixels are a formula, as
+# BDF and as PCF, and read back the way a console draws: at (x, y) from the
+# pen, x to the right, y up from the baseline. Nothing here copies the
+# loaders' arithmetic.
+
+include "src/lib.cyr"
+
+# --- the glyph list ---
+
+enum _OG {                # one glyph, 7 i64
+    OG_CP = 0;            # 0 - 1: not encoded
+    OG_ADV = 8;
+    OG_W = 16;
+    OG_H = 24;
+    OG_X = 32;            # box: left edge, bottom edge
+    OG_Y = 40;
+    OG_INK = 48;          # pattern: < 1000 one pixel, i + 40 * j; else a seed
+    OG_SIZE = 56;
+}
+var og = 0;
+var on = 0;
+
+fn o_glyph(cp, adv, w, h, x, y, ink) {
+    var g = og + on * OG_SIZE;
+    store64(g + OG_CP, cp); store64(g + OG_ADV, adv);
+    store64(g + OG_W, w); store64(g + OG_H, h);
+    store64(g + OG_X, x); store64(g + OG_Y, y);
+    store64(g + OG_INK, ink);
+    on = on + 1;
+    return 0;
+}
+fn o_get(i, f) { return load64(og + i * OG_SIZE + f); }
+
+# Pixel i, j of glyph g's box, j down from the top.
+fn o_pix(g, i, j) {
+    if (i < 0 || j < 0 || i >= o_get(g, OG_W) || j >= o_get(g, OG_H)) { return 0; }
+    var ink = o_get(g, OG_INK);
+    if (ink < 1000) {
+        if (ink == i + 40 * j) { return 1; }
+        return 0;
+    }
+    return ((ink * 31 + i * 7919 + j * 104729 + i * j * 31337) >> 5) & 1;
+}
+# The same pixel seen from the pen.
+fn o_want(g, x, y) {
+    return o_pix(g, x - o_get(g, OG_X), o_get(g, OG_Y) + o_get(g, OG_H) - 1 - y);
+}
+
+# --- text ---
+
+var ob = 0;
+var obn = 0;
+fn o_add(s) { var n = strlen(s); memcpy(ob + obn, s, n); obn = obn + n; return 0; }
+fn o_ch(c) { store8(ob + obn, c); obn = obn + 1; return 0; }
+fn o_dec(v) {
+    o_ch(0x20);
+    if (v < 0) { o_ch(0x2D); v = 0 - v; }
+    var d = 1;
+    while (v / d > 9) { d = d * 10; }
+    while (d > 0) { o_ch(0x30 + v / d % 10); d = d / 10; }
+    return 0;
+}
+
+# The glyph list as BDF. `props` is put before CHARS, 0 for none. `spare`
+# more blank bytes end each row, and rows leave out trailing blank bytes if
+# it is negative.
+fn o_bdf(w, h, x, y, props, spare) {
+    obn = 0;
+    o_add("STARTFONT 2.1\nFONTBOUNDINGBOX"); o_dec(w); o_dec(h); o_dec(x); o_dec(y);
+    o_add("\n");
+    if (props != 0) { o_add(props); }
+    o_add("CHARS"); o_dec(on); o_add("\n");
+    var g = 0;
+    while (g < on) {
+        o_add("STARTCHAR g\nENCODING"); o_dec(o_get(g, OG_CP));
+        o_add("\nSWIDTH 500 0\nDWIDTH"); o_dec(o_get(g, OG_ADV)); o_dec(0);
+        o_add("\nBBX"); o_dec(o_get(g, OG_W)); o_dec(o_get(g, OG_H)); o_dec(o_get(g, OG_X)); o_dec(o_get(g, OG_Y));
+        o_add("\nBITMAP\n");
+        var rows = o_get(g, OG_H);
+        if (o_get(g, OG_W) == 0) { rows = 0; }
+        var j = 0;
+        while (j < rows) {
+            var nyb = (o_get(g, OG_W) + 7) / 8 * 2;
+            if (spare < 0) {
+                var blank = 1;
+                while (nyb > 2 && blank == 1) {
+                    var c = 0;
+                    while (c < 8) { if (o_pix(g, nyb * 4 - 1 - c, j) == 1) { blank = 0; } c = c + 1; }
+                    if (blank == 1) { nyb = nyb - 2; }
+                }
+            }
+            if (spare > 0) { nyb = nyb + spare * 2; }
+            var k = 0;
+            while (k < nyb) {
+                var v = o_pix(g, k * 4, j) * 8 + o_pix(g, k * 4 + 1, j) * 4;
+                v = v + o_pix(g, k * 4 + 2, j) * 2 + o_pix(g, k * 4 + 3, j);
+                if (v < 10) { o_ch(0x30 + v); }
+                else { o_ch(0x41 + v - 10); }
+                k = k + 1;
+            }
+            o_add("\n");
+            j = j + 1;
+        }
+        o_add("ENDCHAR\n");
+        g = g + 1;
+    }
+    o_add("ENDFONT\n");
+    return 0;
+}
+
+# --- PCF ---
+
+fn o_p16(at, v, be) {
+    if (be == 1) { store8(ob + at, (v >> 8) & 255); store8(ob + at + 1, v & 255); }
+    else { store8(ob + at, v & 255); store8(ob + at + 1, (v >> 8) & 255); }
+    return 0;
+}
+fn o_p32(at, v, be) {
+    if (be == 1) { o_p16(at, v >> 16, 1); o_p16(at + 2, v, 1); }
+    else { o_p16(at, v, 0); o_p16(at + 2, v >> 16, 0); }
+    return 0;
+}
+
+var o_be = 0;           # byte order: 1 = most significant first
+var o_msb = 1;          # bit order: 1 = pixel 0 is the most significant bit
+var o_scan = 0;         # log2 of the scan unit and the glyph pad
+var o_pad = 0;
+var o_comp = 0;         # compressed METRICS
+var o_asc = 0;          # ACCELERATORS: 0 - 1 ascent = no such table
+var o_desc = 0;
+var o_order = "AMBE";   # where the tables go in the file
+var o_gap = 0;          # filler bytes before each
+var o_back = 0;         # 1: the glyphs' rows in reverse order
+var o_met = 0;          # where METRICS, BITMAPS went
+var o_bmp = 0;
+
+fn o_bytes(g) {         # bytes per row
+    var u = 8 << o_pad;
+    return (o_get(g, OG_W) + u - 1) / u * (1 << o_pad);
+}
+
+# One table at the end of `ob`; returns its size.
+fn o_table(t) {
+    var fmt = o_pad | (o_be * 4) | (o_msb * 8) | (o_scan * 16);
+    var at = obn;
+    var g = 0;
+    if (t == 0x41) {
+        o_p32(at, fmt, 0);
+        o_p32(at + 4, 0x01010101, 0);
+        o_p32(at + 12, o_asc, o_be); o_p32(at + 16, o_desc, o_be);
+        return 100;
+    }
+    if (t == 0x4D) {
+        o_met = at;
+        if (o_comp == 1) { fmt = fmt | 0x100; }
+        o_p32(at, fmt, 0);
+        var p = at + 8;
+        if (o_comp == 1) { o_p16(at + 4, on, o_be); p = at + 6; }
+        else { o_p32(at + 4, on, o_be); }
+        while (g < on) {
+            var l = o_get(g, OG_X);
+            var a = o_get(g, OG_Y) + o_get(g, OG_H);
+            if (o_comp == 1) {
+                store8(ob + p, l + 128); store8(ob + p + 1, l + o_get(g, OG_W) + 128);
+                store8(ob + p + 2, o_get(g, OG_ADV) + 128);
+                store8(ob + p + 3, a + 128); store8(ob + p + 4, 128 - o_get(g, OG_Y));
+                p = p + 5;
+            }
+            else {
+                o_p16(p, l, o_be); o_p16(p + 2, l + o_get(g, OG_W), o_be);
+                o_p16(p + 4, o_get(g, OG_ADV), o_be);
+                o_p16(p + 6, a, o_be); o_p16(p + 8, 0 - o_get(g, OG_Y), o_be);
+                p = p + 12;
+            }
+            g = g + 1;
+        }
+        return p - at;
+    }
+    if (t == 0x42) {
+        o_bmp = at;
+        o_p32(at, fmt, 0); o_p32(at + 4, on, o_be);
+        var d = at + 8 + on * 4 + 16;
+        var off = 0;
+        while (g < on) {
+            var n = g;
+            if (o_back == 1) { n = on - 1 - g; }
+            o_p32(at + 8 + n * 4, off, o_be);
+            var j = 0;
+            while (j < o_get(n, OG_H)) {
+                # A scan unit is a number: pixel 0 its most or least
+                # significant bit, stored in the byte order.
+                var i = 0;
+                while (i < o_get(n, OG_W)) {
+                    if (o_pix(n, i, j) == 1) {
+                        var bits = 8 << o_scan;
+                        var sig = i % bits;
+                        if (o_msb == 1) { sig = bits - 1 - sig; }
+                        var byt = sig / 8;
+                        if (o_be == 1) { byt = (1 << o_scan) - 1 - byt; }
+                        var q = ob + d + off + i / bits * (bits / 8) + byt;
+                        store8(q, load8(q) | (1 << (sig % 8)));
+                    }
+                    i = i + 1;
+                }
+                off = off + o_bytes(n);
+                j = j + 1;
+            }
+            g = g + 1;
+        }
+        return d + off - at;
+    }
+    # BDF_ENCODINGS: one row of 256 cells.
+    o_p32(at, fmt, 0);
+    o_p16(at + 6, 255, o_be);
+    memset(ob + at + 14, 255, 512);
+    while (g < on) {
+        if (o_get(g, OG_CP) >= 0) { o_p16(at + 14 + o_get(g, OG_CP) * 2, g, o_be); }
+        g = g + 1;
+    }
+    return 14 + 512;
+}
+
+fn o_pcf() {
+    memset(ob, 0, 65536);
+    o_p32(0, 0x70636601, 0);
+    var n = 0;
+    obn = 8 + 4 * 16;
+    var i = 0;
+    while (i < 4) {
+        var t = load8(o_order + i);
+        if (t != 0x41 || o_asc >= 0) {
+            obn = obn + o_gap;
+            var size = o_table(t);
+            var ty = 0x02;
+            if (t == 0x4D) { ty = 0x04; }
+            if (t == 0x42) { ty = 0x08; }
+            if (t == 0x45) { ty = 0x20; }
+            o_p32(8 + n * 16, ty, 0);
+            memcpy(ob + 12 + n * 16, ob + obn, 4);      # the table's own format word
+            o_p32(16 + n * 16, size, 0);
+            o_p32(20 + n * 16, obn, 0);
+            obn = obn + (size + 3) / 4 * 4;
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    o_p32(4, n, 0);
+    return 0;
+}
+
+# --- loading and looking ---
+
+var o_at = 0;
+var o_step = 0;
+fn o_read(ctx, dst, n) {
+    if (n > o_step) { n = o_step; }
+    if (n > obn - o_at) { n = obn - o_at; }
+    memcpy(dst, ctx + o_at, n);
+    o_at = o_at + n;
+    return n;
+}
+
+fn o_differ(a, b) {
+    var x = _kashi_rt_get(a);
+    var y = _kashi_rt_get(b);
+    if (load64(x) != load64(y) || load64(x + 8) != load64(y + 8) || load64(x + 16) != load64(y + 16)) { return 1; }
+    if (memeq(load64(x + 32), load64(y + 32), load64(x + 16) * load64(x + 24)) == 0) { return 2; }
+    if (load64(x + 48) != load64(y + 48)) { return 3; }
+    if (memeq(load64(x + 40), load64(y + 40), load64(x + 48) * 16) == 0) { return 4; }
+    if (kashi_font_origin_x(a) != kashi_font_origin_x(b)) { return 5; }
+    if (kashi_font_baseline(a) != kashi_font_baseline(b)) { return 6; }
+    if (kashi_font_ascent(a) != kashi_font_ascent(b)) { return 7; }
+    if (kashi_font_descent(a) != kashi_font_descent(b)) { return 8; }
+    var i = 0;
+    while (i < load64(x + 16)) {
+        if (kashi_rt_glyph_advance(a, i) != kashi_rt_glyph_advance(b, i)) { return 9; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Load `ob` from memory (a tight copy: a redzone follows it under poison) and
+# from a stream; the memory answer, after checking that they agree.
+var o_bad = 0;
+fn o_load(pcf) {
+    var t = alloc(obn);
+    memcpy(t, ob, obn);
+    var a = 0;
+    var b = 0;
+    o_at = 0;
+    o_step = o_step % 37 + 1;
+    if (pcf == 1) { a = kashi_load_pcf(t, obn); b = kashi_load_pcf_stream(&o_read, t); }
+    else { a = kashi_load_bdf(t, obn); b = kashi_load_bdf_stream(&o_read, t); }
+    if (a < 0 || b < 0) {
+        if (a != b) { o_bad = o_bad + 1; }
+        return a;
+    }
+    if (o_differ(a, b) != 0) { o_bad = o_bad + 1; }
+    return a;
+}
+
+# Ink of codepoint cp at (x, y) from the pen, through the public calls.
+fn o_ink(id, cp, x, y) {
+    var c = x + kashi_font_origin_x(id);
+    var r = kashi_font_baseline(id) - 1 - y;
+    if (c < 0 || c >= kashi_rt_font_width(id)) { return 0; }
+    return (kashi_font_row_byte(id, cp, r, c / 8) >> (7 - c % 8)) & 1;
+}
+
+# Pixels of every encoded glyph that are not as the list says, looking 40
+# pixels each way, plus wrong advances.
+fn o_wrong(id) {
+    var bad = 0;
+    var g = 0;
+    while (g < on) {
+        var cp = o_get(g, OG_CP);
+        if (cp >= 0) {
+            if (kashi_font_advance(id, cp) != o_get(g, OG_ADV)) { bad = bad + 1; }
+            var y = 0 - 40;
+            while (y < 40) {
+                var x = 0 - 40;
+                while (x < 40) {
+                    if (o_ink(id, cp, x, y) != o_want(g, x, y)) { bad = bad + 1; }
+                    x = x + 1;
+                }
+                y = y + 1;
+            }
+        }
+        g = g + 1;
+    }
+    return bad;
+}
+
+fn o_ok(pcf, what) { var id = o_load(pcf); assert_gte(id, KASHI_RT_FONT_BASE, what); return id; }
+fn o_no(pcf, what) { assert_eq(o_load(pcf), 0 - KASHI_EFORMAT, what); return 0; }
+
+# --- BDF placement ---
+
+# One inked pixel, everywhere a box can put it: it lands where BBX says, or
+# the font is refused because the cell has no place for it.
+fn t_sweep() {
+    test_group("bdf: one pixel, every column and row");
+    var ws = "\x01\x07\x08\x09\x10\x11\x1f\x20";
+    var bad = 0;
+    var loads = 0;
+    var i = 0;
+    while (i < 8) {
+        var cw = load8(ws + i);
+        var k = 0;
+        while (k < 8) {
+            var gw = load8(ws + k);
+            var x = 0 - 38;
+            while (x < 34) {
+                var e = 0;
+                while (e < 2) {
+                    var px = e * (gw - 1);
+                    on = 0;
+                    o_glyph(65, 8, gw, 2, x, 0 - 1, px + 40);
+                    o_bdf(cw, 4, 0 - 3, 0 - 2, 0, 0);
+                    var id = o_load(0);
+                    var fits = 0;
+                    if (x + px + 3 >= 0 && x + px + 3 < cw) { fits = 1; }
+                    if (fits == 0) { if (id != 0 - KASHI_EFORMAT) { bad = bad + 1; } }
+                    if (fits == 1) {
+                        if (id < 0) { bad = bad + 1; }
+                        else {
+                            loads = loads + 1;
+                            if (o_ink(id, 65, x + px, 0 - 1) != 1) { bad = bad + 1; }
+                            var r = 0; var bits = 0;
+                            while (r < 16) {
+                                var v = load8(kashi_font_ptr(id, 65) + r % (4 * kashi_rt_font_stride(id)));
+                                if (r < 4 * kashi_rt_font_stride(id)) {
+                                    while (v > 0) { bits = bits + (v & 1); v = v >> 1; }
+                                }
+                                r = r + 1;
+                            }
+                            if (bits != 1) { bad = bad + 1; }
+                        }
+                    }
+                    e = e + 1;
+                }
+                x = x + 1;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    assert_eq(bad, 0, "columns: each pixel in its place, or refused");
+    assert_gt(loads, 1500, "the sweep loaded fonts");
+    bad = 0;
+    var gh = 1;
+    while (gh <= 32) {
+        var y = 0 - 40;
+        while (y < 40) {
+            var j = 0;
+            while (j < gh) {
+                on = 0;
+                o_glyph(65, 8, 3, gh, 1, y, 1 + 40 * j);
+                o_bdf(8, 10, 0, 0 - 4, 0, 0);
+                var id2 = o_load(0);
+                var up = y + gh - 1 - j;            # the pixel's height
+                if (up < 0 - 4 || up >= 6) { if (id2 != 0 - KASHI_EFORMAT) { bad = bad + 1; } }
+                else {
+                    if (id2 < 0) { bad = bad + 1; }
+                    else { if (o_wrong(id2) != 0) { bad = bad + 1; } }
+                }
+                j = j + gh / 3 + 1;
+            }
+            y = y + 7;
+        }
+        gh = gh + 5;
+    }
+    assert_eq(bad, 0, "rows: the same");
+    # Far away, where a shift by the distance would wrap.
+    on = 0; o_glyph(65, 8, 8, 1, 64, 0, 0); o_bdf(8, 1, 0, 0, 0, 0); o_no(0, "64 columns to the right");
+    on = 0; o_glyph(65, 8, 8, 1, 0 - 64, 0, 0); o_bdf(8, 1, 0, 0, 0, 0); o_no(0, "64 columns to the left");
+    on = 0; o_glyph(65, 8, 8, 1, 9999999999, 0, 0); o_bdf(8, 1, 0, 0, 0, 0); o_no(0, "ten digits to the right");
+    on = 0; o_glyph(65, 8, 8, 1, 0, 0 - 9999999999, 0); o_bdf(8, 1, 0, 0, 0, 0); o_no(0, "ten digits down");
+    on = 0; o_glyph(65, 8, 8, 1, 9999999999, 0, 999); o_bdf(8, 1, 0, 0, 0, 0);
+    o_ok(0, "a blank box there loses nothing");
+    return 0;
+}
+
+fn t_bdf_boxes() {
+    test_group("bdf: boxes and rows");
+    # A box a row taller than the cell, as Tamzen 8x16 has: fine while the
+    # row outside is blank, and the cell stays as declared.
+    on = 0; o_glyph(65, 8, 8, 17, 0, 0 - 4, 3 + 40 * 5);
+    o_bdf(8, 16, 0, 0 - 4, 0, 0);
+    var id = o_ok(0, "17 rows in a 16-row cell, the top one blank");
+    assert_eq(kashi_rt_font_height(id), 16, "16 rows");
+    assert_eq(o_wrong(id), 0, "each pixel in its place");
+    on = 0; o_glyph(65, 8, 8, 17, 0, 0 - 4, 3);
+    o_bdf(8, 16, 0, 0 - 4, 0, 0);
+    o_no(0, "ink in the top one");
+    # No area, no rows.
+    on = 0; o_glyph(32, 5, 0, 0, 0, 0, 999); o_glyph(33, 6, 0, 7, 3, 0, 999); o_glyph(34, 7, 7, 0, 0 - 90, 50, 999);
+    o_bdf(8, 4, 0, 0, 0, 0);
+    id = o_ok(0, "boxes without an area");
+    assert_eq(kashi_rt_font_count(id), 3, "are glyphs");
+    assert_eq(o_wrong(id), 0, "blank ones, with their advance");
+    # Sides over 32, or negative.
+    on = 0; o_glyph(65, 8, 32, 32, 0, 0, 0); o_bdf(1, 1, 0, 31, 0, 0); o_ok(0, "a 32 x 32 box");
+    on = 0; o_glyph(65, 8, 33, 1, 0, 0, 0); o_bdf(8, 1, 0, 0, 0, 0); o_no(0, "width 33");
+    on = 0; o_glyph(65, 8, 1, 33, 0, 0, 0); o_bdf(8, 32, 0, 1, 0, 0); o_no(0, "height 33");
+    on = 0; o_glyph(65, 8, 0 - 1, 1, 0, 0, 0); o_bdf(8, 1, 0, 0, 0, 0); o_no(0, "width -1");
+    on = 0; o_glyph(65, 8, 1, 0 - 1, 0, 0, 0); o_bdf(8, 1, 0, 0, 0, 0); o_no(0, "height -1");
+    # A glyph that is not kept is read by the same rules, but its ink may lie
+    # anywhere: it is not drawn.
+    on = 0; o_glyph(0 - 1, 9, 8, 2, 40, 40, 4321); o_glyph(65, 8, 8, 2, 0, 0, 1234);
+    o_bdf(8, 2, 0, 0, 0, 0);
+    id = o_ok(0, "an unencoded glyph outside the cell");
+    assert_eq(kashi_rt_font_count(id), 1, "is not kept");
+    assert_eq(o_wrong(id), 0, "and leaves nothing behind");
+    on = 0; o_glyph(0 - 1, 9, 33, 2, 0, 0, 4321); o_glyph(65, 8, 8, 2, 0, 0, 1234);
+    o_bdf(8, 2, 0, 0, 0, 0);
+    o_no(0, "an unencoded glyph 33 pixels wide");
+    # Rows with more bytes than the box needs, or fewer.
+    on = 0; o_glyph(65, 8, 13, 5, 1, 0, 1234); o_glyph(66, 8, 20, 9, 0, 0, 12); o_glyph(67, 8, 20, 9, 0, 0, 77777);
+    o_bdf(20, 9, 0, 0, 0, 3);
+    id = o_ok(0, "long rows"); assert_eq(o_wrong(id), 0, "long rows: the picture");
+    o_bdf(20, 9, 0, 0, 0, 0 - 1);
+    id = o_ok(0, "short rows"); assert_eq(o_wrong(id), 0, "short rows: the picture");
+    return 0;
+}
+
+# Bits right of the box: a glyph that is the whole cell keeps its bytes as
+# they are (what 1.4.0 stored), any other loses them.
+fn t_stray() {
+    test_group("bits right of the box");
+    obn = 0;
+    o_add("STARTFONT 2.1\nFONTBOUNDINGBOX 5 2 0 0\nCHARS 3\n");
+    o_add("STARTCHAR a\nENCODING 65\nBBX 5 2 0 0\nBITMAP\nFF\n0F\nENDCHAR\n");
+    o_add("STARTCHAR b\nENCODING 66\nBBX 4 2 0 0\nBITMAP\nFF\n0F\nENDCHAR\n");
+    o_add("STARTCHAR c\nENCODING 67\nBBX 5 2 0 0\nBITMAP\nFF\n0FFF\nENDCHAR\nENDFONT\n");
+    var id = o_ok(0, "a 5-pixel font");
+    assert_eq(kashi_font_row(id, 65, 0), 0xFF, "the cell's own box keeps them");
+    assert_eq(kashi_font_row(id, 65, 1), 0x0F, "in every row");
+    assert_eq(kashi_font_row(id, 66, 0), 0xF0, "a narrower box loses them");
+    assert_eq(kashi_font_row(id, 66, 1), 0, "in every row");
+    assert_eq(kashi_font_row(id, 67, 0), 0xF8, "so does a glyph with one long row");
+    assert_eq(kashi_font_row(id, 67, 1), 0x08, "in every row");
+    # In a PCF: rows of 0xFF bytes, 5 pixels wide.
+    on = 0; o_glyph(65, 8, 5, 2, 0, 0, 0); o_glyph(66, 8, 4, 2, 0, 0, 0);
+    o_pcf();
+    memset(ob + o_bmp + 8 + 2 * 4 + 16, 0xFF, 16);
+    id = o_ok(1, "the same as PCF");
+    assert_eq(kashi_font_row(id, 65, 0), 0xFF, "pcf: the cell's own box keeps them");
+    assert_eq(kashi_font_row(id, 66, 1), 0xF0, "pcf: a narrower box loses them");
+    return 0;
+}
+
+# --- metrics ---
+
+fn o_dw(line) {
+    obn = 0;
+    o_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 1 0 0\nCHARS 1\nSTARTCHAR a\nENCODING 65\n");
+    o_add(line);
+    o_add("BBX 8 1 0 0\nBITMAP\nFF\nENDCHAR\nENDFONT\n");
+    return kashi_font_advance(o_load(0), 65);
+}
+
+fn t_advance() {
+    test_group("glyph advance");
+    assert_eq(o_dw(""), 8, "no DWIDTH: the cell width");
+    assert_eq(o_dw("DWIDTH 5 0\n"), 5, "DWIDTH 5");
+    assert_eq(o_dw("DWIDTH 5\n"), 5, "one number");
+    assert_eq(o_dw("DWIDTH 0 0\n"), 0, "0 is an advance");
+    assert_eq(o_dw("DWIDTH 255 0\n"), 255, "255");
+    assert_eq(o_dw("DWIDTH 256 0\n"), 8, "256: the cell width");
+    assert_eq(o_dw("DWIDTH -1 0\n"), 8, "-1: the cell width");
+    assert_eq(o_dw("DWIDTH\n"), 8, "no number");
+    assert_eq(o_dw("DWIDTHS 5 0\n"), 8, "another keyword");
+    assert_eq(o_dw("DWIDTH 5 0\nDWIDTH 6 0\n"), 6, "the last one counts");
+    assert_eq(o_dw("DWIDTH 5 0\nDWIDTH x\n"), 5, "the last that is a number");
+    # Per glyph, wherever the first difference is.
+    var n = 1;
+    while (n < 7) {
+        on = 0;
+        var i = 0;
+        while (i < 7) {
+            var a = 6;
+            if (i >= n) { a = 6 + i; }
+            o_glyph(65 + i, a, 4, 1, 0, 0, i % 4);
+            i = i + 1;
+        }
+        # One that is not kept, with an advance of its own.
+        store64(og + 3 * OG_SIZE + OG_CP, 0 - 1);
+        store64(og + 3 * OG_SIZE + OG_ADV, 99);
+        o_bdf(8, 1, 0, 0, 0, 0);
+        assert_eq(o_wrong(o_ok(0, "advances loaded")), 0, "each glyph has its own");
+        n = n + 1;
+    }
+    var id = o_load(0);
+    assert_eq(kashi_rt_glyph_advance(id, 0), 6, "by index: 0");
+    assert_eq(kashi_rt_glyph_advance(id, 5), 12, "by index: 5");
+    assert_eq(kashi_rt_glyph_advance(id, 6), 0, "by index: past the last");
+    assert_eq(kashi_rt_glyph_advance(id, 0 - 1), 0, "by index: -1");
+    assert_eq(kashi_rt_glyph_advance(99999, 0), 0, "unknown font");
+    assert_eq(kashi_rt_glyph_advance(0, 65), 0, "a built-in has no index space");
+    assert_eq(kashi_font_advance(id, 0x263A), 0, "an unmapped codepoint");
+    assert_eq(kashi_font_advance(99999, 65), 0, "unknown font by codepoint");
+    assert_eq(kashi_font_advance(0 - 1, 65), 0, "font -1");
+    # Attaching a map changes what a codepoint means, not the glyphs.
+    var tab = "0x0 U+0042\n0x5 U+0043\n";
+    assert_eq(kashi_attach_unicode_text(id, tab, strlen(tab)), KASHI_OK, "attach a text table");
+    assert_eq(kashi_font_advance(id, 0x42), 6, "glyph 0's advance under its new name");
+    assert_eq(kashi_font_advance(id, 0x43), 12, "and glyph 5's");
+    return 0;
+}
+
+fn o_line(id, ox, base, asc, desc, what) {
+    assert_eq(kashi_font_origin_x(id), ox, what);
+    assert_eq(kashi_font_baseline(id), base, "baseline");
+    assert_eq(kashi_font_ascent(id), asc, "ascent");
+    assert_eq(kashi_font_descent(id), desc, "descent");
+    return 0;
+}
+
+fn o_props(p) {
+    on = 0; o_glyph(65, 8, 1, 1, 0, 0, 0);
+    o_bdf(8, 10, 0 - 1, 0 - 3, p, 0);
+    return o_load(0);
+}
+
+fn t_line() {
+    test_group("origin, baseline, ascent, descent");
+    o_line(o_props(0), 1, 7, 7, 3, "no properties: the cell");
+    o_line(o_props("STARTPROPERTIES 2\nFONT_ASCENT 9\nFONT_DESCENT 2\nENDPROPERTIES\n"), 1, 7, 9, 2, "stated");
+    o_line(o_props("STARTPROPERTIES 2\nFONT_ASCENT 9\nENDPROPERTIES\n"), 1, 7, 7, 3, "only one of them");
+    o_line(o_props("STARTPROPERTIES 2\nFONT_ASCENT 9\nFONT_DESCENT -1\nENDPROPERTIES\n"), 1, 7, 7, 3, "a negative one");
+    o_line(o_props("STARTPROPERTIES 2\nFONT_ASCENT 256\nFONT_DESCENT 2\nENDPROPERTIES\n"), 1, 7, 7, 3, "256");
+    o_line(o_props("STARTPROPERTIES 2\nFONT_ASCENT 9\nFONT_DESCENT 256\nENDPROPERTIES\n"), 1, 7, 7, 3, "256 down");
+    o_line(o_props("STARTPROPERTIES 2\nFONT_ASCENT 255\nFONT_DESCENT 0\nENDPROPERTIES\n"), 1, 7, 255, 0, "255 and 0");
+    o_line(o_props("STARTPROPERTIES 2\nFONT_ASCENT 0\nFONT_DESCENT 0\nENDPROPERTIES\n"),
+        1, 7, 7, 3, "a line of no height");
+    o_line(o_props("STARTPROPERTIES 2\nFONT_ASCENT 9\nFONT_DESCENT 2\nFONT_ASCENT \"8\"\nENDPROPERTIES\n"),
+        1, 7, 9, 2, "a string is no number");
+    var longer = "STARTPROPERTIES 2\nFONT_ASCENT 9\nFONT_DESCENT 2\nFONT_ASCENTS 5\nFONT_DESCENTS 5\nENDPROPERTIES\n";
+    o_line(o_props(longer), 1, 7, 9, 2, "longer names");
+    o_line(o_props("FONT_ASCENT 9\nFONT_DESCENT 2\n"), 1, 7, 7, 3, "outside the properties they are no lines of BDF");
+    # Where the cell lies, up to what is believed.
+    on = 0; o_glyph(65, 8, 0, 0, 0, 0, 999);
+    o_bdf(8, 10, 0, 0, 0, 0); o_line(o_load(0), 0, 10, 10, 0, "at the pen");
+    o_bdf(8, 10, 5, 6, 0, 0); o_line(o_load(0), 0 - 5, 16, 10, 0, "right of and above it");
+    o_bdf(8, 10, 0, 0 - 12, 0, 0); o_line(o_load(0), 0, 0 - 2, 0, 10, "below the baseline");
+    o_bdf(8, 10, 255, 255, 0, 0); o_line(o_load(0), 0 - 255, 265, 10, 0, "255 away");
+    o_bdf(8, 10, 0 - 255, 0 - 255, 0, 0); o_line(o_load(0), 255, 0 - 245, 0, 10, "-255 away");
+    o_bdf(8, 10, 256, 0 - 3, 0, 0); o_line(o_load(0), 0, 10, 10, 0, "x 256: not believed");
+    o_bdf(8, 10, 0 - 256, 0 - 3, 0, 0); o_line(o_load(0), 0, 10, 10, 0, "x -256");
+    o_bdf(8, 10, 1, 256, 0, 0); o_line(o_load(0), 0, 10, 10, 0, "y 256");
+    o_bdf(8, 10, 1, 0 - 256, 0, 0); o_line(o_load(0), 0, 10, 10, 0, "y -256");
+    # The other fonts.
+    o_line(0, 0, 12, 12, 4, "VGA 8x16");
+    o_line(1, 0, 7, 7, 1, "CGA 8x8");
+    o_line(2, 0, 12, 12, 4, "VGA 9x16");
+    o_line(99999, 0, 0, 0, 0, "unknown font");
+    o_line(0 - 1, 0, 0, 0, 0, "font -1");
+    var f = 0;
+    while (f < KASHI_RT_FONT_BASE) {
+        assert_eq(kashi_font_ascent(f) + kashi_font_descent(f), kashi_font_height(f), "a built-in's line is its cell");
+        assert_eq(kashi_font_advance(f, 0x41), kashi_font_width(f), "and its advance the width");
+        assert_eq(kashi_font_advance(f, 0x20), kashi_font_width(f), "of a space too");
+        assert_eq(kashi_font_advance(f, 0x4E2D), 0, "none for what it has not");
+        f = f + 1;
+    }
+    var bits = alloc(32);
+    memset(bits, 0xFF, 32);
+    var id = kashi_register_font(9, 8, bits, 2);
+    o_line(id, 0, 8, 8, 0, "a registered font stands on its cell");
+    assert_eq(kashi_font_advance(id, 1), 9, "and advances by its width");
+    assert_eq(kashi_font_advance(id, 2), 0, "no glyph 2");
+    # The baseline of the built-ins is where their letters stand: 'A' and 'H'
+    # end on the row above it, 'g' goes below.
+    f = 0;
+    while (f < KASHI_RT_FONT_BASE) {
+        var b = kashi_font_baseline(f);
+        assert_gt(kashi_font_row(f, 0x48, b - 1), 0, "'H' stands on the baseline");
+        assert_eq(kashi_font_row(f, 0x48, b), 0, "and not below it");
+        assert_gt(kashi_font_row(f, 0x67, b), 0, "'g' goes below it");
+        f = f + 1;
+    }
+    return 0;
+}
+
+# --- PCF ---
+
+var o_seed = 1;
+fn o_rnd(n) {
+    o_seed = (o_seed * 1103515245 + 12345) & 0x7FFFFFFF;
+    return (o_seed >> 8) % n;
+}
+
+# The same glyphs as BDF and as PCF: one picture, whatever the cells are.
+fn t_twins() {
+    test_group("a BDF and its PCF draw the same text");
+    var bad = 0;
+    var round = 0;
+    while (round < 160) {
+        on = 0;
+        var maxw = 1 + o_rnd(20);
+        var maxh = 1 + o_rnd(20);
+        var l = 99; var r = 0 - 99; var b = 99; var t = 0 - 99;
+        var g = 0;
+        while (g < 7) {
+            var w = o_rnd(maxw + 1); var h = o_rnd(maxh + 1);
+            if (g == 0) { w = maxw; h = maxh; }
+            var x = o_rnd(9) - 4; var y = o_rnd(9) - 6;
+            var cp = 40 + g * 30;
+            if (g == 5) { cp = 0 - 1; }
+            o_glyph(cp, o_rnd(24), w, h, x, y, 1000 + o_rnd(1000000));
+            if (w > 0 && h > 0) {
+                if (x < l) { l = x; }
+                if (x + w > r) { r = x + w; }
+                if (y < b) { b = y; }
+                if (y + h > t) { t = y + h; }
+            }
+            g = g + 1;
+        }
+        o_asc = o_rnd(20); o_desc = 1 + o_rnd(9);
+        var props = alloc(100);
+        obn = 0;
+        o_add("STARTPROPERTIES 2\nFONT_ASCENT"); o_dec(o_asc); o_add("\nFONT_DESCENT"); o_dec(o_desc);
+        o_add("\nENDPROPERTIES\n"); o_ch(0);
+        memcpy(props, ob, obn);
+        o_bdf(r - l, t - b, l, b, props, 0);
+        var bid = o_load(0);
+        o_be = round & 1; o_msb = (round >> 1) & 1; o_comp = (round >> 2) & 1;
+        o_pad = (round >> 3) & 3; o_scan = o_rnd(3);
+        if (o_scan > o_pad) { o_scan = o_pad; }
+        o_pcf();
+        var pid = o_load(1);
+        if (bid < 0 || pid < 0) { bad = bad + 1000; }
+        else {
+            bad = bad + o_wrong(bid) + o_wrong(pid);
+            if (kashi_rt_font_width(pid) != r - l || kashi_rt_font_height(pid) != t - b) { bad = bad + 1; }
+            if (kashi_font_origin_x(pid) != 0 - l || kashi_font_baseline(pid) != t) { bad = bad + 1; }
+            if (kashi_font_ascent(pid) != o_asc || kashi_font_descent(pid) != o_desc) { bad = bad + 1; }
+            if (kashi_font_ascent(bid) != o_asc || kashi_font_descent(bid) != o_desc) { bad = bad + 1; }
+            if (kashi_rt_font_count(pid) != 7 || kashi_rt_font_count(bid) != 6) { bad = bad + 1; }
+        }
+        round = round + 1;
+    }
+    assert_eq(bad, 0, "160 fonts of 7 glyphs, every byte and bit order and pad");
+    o_plain();
+    return 0;
+}
+
+fn o_plain() {
+    o_be = 1; o_msb = 1; o_pad = 2; o_scan = 0; o_comp = 0;
+    o_asc = 0 - 1; o_desc = 0; o_order = "AMBE"; o_gap = 0; o_back = 0;
+    return 0;
+}
+
+fn t_pcf_cell() {
+    test_group("pcf: the cell around every box");
+    o_comp = 0;
+    while (o_comp < 2) {
+        on = 0; o_glyph(65, 8, 16, 1, 0, 0, 0); o_glyph(66, 8, 16, 1, 16, 0, 0);
+        o_pcf(); assert_eq(kashi_rt_font_width(o_ok(1, "boxes that span 32 columns")), 32, "width 32");
+        on = 0; o_glyph(65, 8, 16, 1, 0, 0, 0); o_glyph(66, 8, 16, 1, 17, 0, 0); o_pcf(); o_no(1, "33 columns");
+        on = 0; o_glyph(65, 8, 1, 16, 0, 0, 0); o_glyph(66, 8, 1, 16, 0, 0 - 16, 0);
+        o_pcf(); assert_eq(kashi_rt_font_height(o_ok(1, "boxes that span 32 rows")), 32, "height 32");
+        on = 0; o_glyph(65, 8, 1, 16, 0, 0, 0); o_glyph(66, 8, 1, 16, 0, 0 - 17, 0); o_pcf(); o_no(1, "33 rows");
+        on = 0; o_glyph(65, 8, 33, 1, 0, 0, 0); o_pcf(); o_no(1, "a box 33 wide");
+        on = 0; o_glyph(65, 8, 1, 33, 0, 0, 0); o_pcf(); o_no(1, "a box 33 high");
+        on = 0; o_glyph(65, 8, 1, 1, 0, 0, 0); o_glyph(66, 8, 0 - 1, 1, 0, 0, 0); o_pcf(); o_no(1, "a box -1 wide");
+        on = 0; o_glyph(65, 8, 1, 1, 0, 0, 0); o_glyph(66, 8, 1, 0 - 1, 0, 0, 0); o_pcf(); o_no(1, "a box -1 high");
+        on = 0; o_glyph(65, 8, 0, 9, 0, 0, 999); o_glyph(66, 8, 9, 0, 0, 0, 999); o_pcf();
+        o_no(1, "no box with an area");
+        # A box without an area counts for nothing, wherever it is.
+        on = 0; o_glyph(65, 3, 0, 9, 90, 90, 999); o_glyph(66, 4, 5, 5, 0, 0, 2222); o_pcf();
+        var id = o_ok(1, "a blank glyph far away");
+        assert_eq(kashi_rt_font_width(id), 5, "does not widen the cell");
+        assert_eq(kashi_rt_font_height(id), 5, "nor heighten it");
+        assert_eq(o_wrong(id), 0, "and is blank");
+        # An unencoded glyph is in the font, so it counts.
+        on = 0; o_glyph(0 - 1, 3, 9, 1, 0, 0, 0); o_glyph(66, 4, 5, 5, 0, 0, 2222); o_pcf();
+        assert_eq(kashi_rt_font_width(o_ok(1, "an unencoded glyph")), 9, "counts for the cell");
+        # Advances.
+        on = 0; o_glyph(65, 0, 1, 1, 0, 0, 0); o_glyph(66, 100, 1, 1, 0, 0, 0); o_glyph(67, 0 - 1, 1, 1, 0, 0, 0);
+        o_pcf(); id = o_ok(1, "advances");
+        assert_eq(kashi_font_advance(id, 65), 0, "0");
+        assert_eq(kashi_font_advance(id, 66), 100, "100");
+        assert_eq(kashi_font_advance(id, 67), 1, "-1: the cell width");
+        o_comp = o_comp + 1;
+    }
+    o_comp = 0;
+    on = 0; o_glyph(65, 255, 1, 1, 0, 0, 0); o_glyph(66, 256, 1, 1, 0, 0, 0); o_pcf();
+    var wide = o_ok(1, "wide advances");
+    assert_eq(kashi_font_advance(wide, 65), 255, "255");
+    assert_eq(kashi_font_advance(wide, 66), 1, "256: the cell width");
+    # Rows outside the bitmap data: of a glyph with an area they are missed.
+    on = 0; o_glyph(65, 8, 8, 8, 0, 0, 1234); o_glyph(66, 8, 0, 8, 0, 0, 999); o_pcf();
+    o_p32(o_bmp + 8 + 4, 0x7FFFFFFF, o_be);
+    o_ok(1, "a blank glyph's offset is not used");
+    o_p32(o_bmp + 8, 4, o_be);
+    o_no(1, "a glyph 4 bytes past the end of the data");
+    o_plain();
+    return 0;
+}
+
+fn o_acc(at, v) {                       # ACCELERATORS field (first in "A...")
+    o_p32(8 + 64 + at, v, o_be);
+    return 0;
+}
+
+fn t_pcf_line() {
+    test_group("pcf: the line comes from ACCELERATORS, if it can be had");
+    on = 0; o_glyph(65, 8, 5, 7, 1, 0 - 2, 1234);
+    o_pcf(); o_line(o_ok(1, "none"), 0 - 1, 5, 5, 2, "the cell");
+    o_asc = 11; o_desc = 3;
+    o_pcf(); o_line(o_ok(1, "before METRICS"), 0 - 1, 5, 11, 3, "what it states");
+    o_be = 0; o_pcf(); o_line(o_ok(1, "little-endian"), 0 - 1, 5, 11, 3, "what it states"); o_be = 1;
+    o_pcf(); store8(ob + 8 + 64, 0x33); o_line(o_ok(1, "another format word"), 0 - 1, 5, 5, 2, "the cell");
+    o_pcf(); o_acc(12, 0xFFFFFFFF); o_line(o_ok(1, "ascent -1"), 0 - 1, 5, 5, 2, "the cell");
+    o_pcf(); o_p32(16, 19, 0); o_line(o_ok(1, "19 bytes"), 0 - 1, 5, 5, 2, "the cell");
+    o_pcf(); o_p32(16, 20, 0); o_line(o_ok(1, "20 bytes"), 0 - 1, 5, 11, 3, "what it states");
+    o_pcf(); o_p32(20, 71, 0); o_line(o_ok(1, "inside the directory"), 0 - 1, 5, 5, 2, "the cell");
+    o_pcf(); o_p32(16, 101, 0); o_line(o_ok(1, "reaching into METRICS"), 0 - 1, 5, 5, 2, "the cell");
+    o_pcf(); o_p32(20, 0x7FFFFF00, 0); o_line(o_ok(1, "far past the end"), 0 - 1, 5, 5, 2, "the cell");
+    # A stream has passed METRICS by then, so a buffer must not use it either.
+    o_order = "MABE"; o_pcf(); o_line(o_ok(1, "behind METRICS"), 0 - 1, 5, 5, 2, "the cell");
+    o_order = "MBEA"; o_pcf(); o_line(o_ok(1, "last"), 0 - 1, 5, 5, 2, "the cell");
+    o_plain();
+    return 0;
+}
+
+# Load `ob` both ways without comparing.
+fn o_both(mem, str, what) {
+    var t = alloc(obn);
+    memcpy(t, ob, obn);
+    var a = kashi_load_pcf(t, obn);
+    o_at = 0; o_step = 4000;
+    var b = kashi_load_pcf_stream(&o_read, t);
+    if (a >= 0) { a = 0; }
+    if (b >= 0) { b = 0; }
+    assert_eq(a, mem, what);
+    assert_eq(b, str, "and from a stream");
+    return 0;
+}
+
+fn t_pcf_order() {
+    test_group("pcf stream: forward only");
+    var bad = 0 - KASHI_EFORMAT;
+    on = 0;
+    var i = 0;
+    while (i < 200) { o_glyph(i, i % 20, 20, 20, 0, 0, 5000 + i); i = i + 1; }
+    o_asc = 5; o_desc = 5;
+    o_gap = 5000;
+    o_pcf(); o_both(0, 0, "tables in order, 5,000 bytes apart");
+    o_order = "MEBA"; o_pcf(); o_both(0, bad, "encodings before the bitmaps");
+    o_order = "BMEA"; o_pcf(); o_both(0, bad, "bitmaps before the metrics");
+    o_order = "EMBA"; o_pcf(); o_both(0, bad, "encodings first");
+    o_order = "AMBE"; o_back = 1; o_pcf(); o_both(0, bad, "glyph rows in reverse order");
+    o_back = 0; o_gap = 0;
+    # Cut anywhere, or with a table that says it goes on past the end.
+    o_pcf();
+    var full = obn;
+    var wrong = 0;
+    var cut = 1;
+    while (cut < full - 4) {
+        obn = cut;
+        if (o_load(1) != bad) { wrong = wrong + 1; }
+        cut = cut + 97;
+    }
+    assert_eq(wrong, 0, "a PCF cut short never loads");
+    obn = full;
+    o_p32(8 + 3 * 16 + 8, 14 + 512 + 9, 0);
+    o_no(1, "BDF_ENCODINGS ends past the file");
+    o_plain();
+    return 0;
+}
+
+# A glyph drawn from its own box starts from a blank cell, whatever the slot
+# held: the glyph before it that was not kept, or its own first reading.
+fn t_clear() {
+    test_group("bdf: the cell is cleared before a glyph is placed");
+    on = 0; o_glyph(0 - 1, 9, 16, 4, 0, 0, 4321); o_glyph(65, 8, 9, 1, 3, 2, 3);
+    o_bdf(16, 4, 0, 0, 0, 0);
+    assert_eq(o_wrong(o_ok(0, "after a glyph that is not kept")), 0, "nothing of it shows");
+    obn = 0;
+    o_add("STARTFONT 2.1\nFONTBOUNDINGBOX 5 3 0 0\nCHARS 1\n");
+    o_add("STARTCHAR a\nENCODING 65\nBBX 5 3 0 0\nBITMAP\n07\n07\n00FF\nENDCHAR\nENDFONT\n");
+    var id = o_ok(0, "blank rows with padding bits, then a long one");
+    var r = 0;
+    while (r < 3) { assert_eq(kashi_font_row(id, 65, r), 0, "a blank row"); r = r + 1; }
+    return 0;
+}
+
+fn t_codepoint_ends() {
+    test_group("bdf: own boxes at both ends of the codepoints");
+    on = 0; o_glyph(0, 5, 3, 2, 1, 0, 1234); o_glyph(0x10FFFF, 6, 3, 2, 1, 0, 4321); o_glyph(65, 7, 3, 2, 0, 1, 41);
+    o_bdf(8, 4, 0, 0, 0, 0);
+    var id = o_ok(0, "U+0000 and U+10FFFF");
+    assert_eq(kashi_rt_font_count(id), 3, "are kept");
+    assert_eq(o_wrong(id), 0, "with their pixels");
+    on = 0; o_glyph(0x110000, 9, 8, 2, 40, 40, 4321); o_glyph(65, 8, 8, 2, 0, 0, 1234);
+    o_bdf(8, 2, 0, 0, 0, 0);
+    id = o_ok(0, "0x110000 is not kept, so its ink may lie anywhere");
+    assert_eq(kashi_rt_font_count(id), 1, "one glyph");
+    return 0;
+}
+
+fn o_rows(rows) {
+    obn = 0;
+    o_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 1\nSTARTCHAR a\nENCODING 65\nBBX 8 2 0 0\nBITMAP\n");
+    o_add(rows);
+    o_add("ENDCHAR\nENDFONT\n");
+    return 0;
+}
+
+fn t_loose_rows() {
+    test_group("bdf: rows that are not exactly their digits");
+    o_rows("A5\n\n"); o_no(0, "a blank line for a row");
+    o_rows("\nA5\n"); o_no(0, "a blank line for the first row");
+    o_rows("A5C\n5A\n"); o_no(0, "an odd digit");
+    o_rows("A5CG\n5A\n"); o_no(0, "a digit pair that is none");
+    o_rows("A5 C3\n5A\n"); o_no(0, "two numbers");
+    # 2,000 surplus digits: none may be stored.
+    obn = 0;
+    o_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 1\nSTARTCHAR a\nENCODING 65\nBBX 8 2 0 0\nBITMAP\nA5");
+    memset(ob + obn, 0x46, 2000);
+    obn = obn + 2000;
+    o_add("\n5A\nENDCHAR\nENDFONT\n");
+    var id = o_ok(0, "a row 1,001 bytes long");
+    assert_eq(kashi_font_row(id, 65, 0), 0xA5, "gives its first byte");
+    assert_eq(kashi_font_row(id, 65, 1), 0x5A, "and the next row its own");
+    return 0;
+}
+
+# Cut at every byte (a tight copy: a redzone follows it under poison).
+fn t_cut_box() {
+    test_group("bdf: glyphs with own boxes, cut at every byte");
+    on = 0; o_glyph(65, 8, 13, 3, 1, 0, 1234); o_glyph(66, 7, 5, 2, 0, 1, 4321);
+    o_bdf(16, 4, 0, 0, 0, 1);
+    var full = obn;
+    var wrong = 0;
+    obn = 1;
+    while (obn < full - 1) {
+        if (o_load(0) != 0 - KASHI_EFORMAT) { wrong = wrong + 1; }
+        obn = obn + 1;
+    }
+    assert_eq(wrong, 0, "EFORMAT each time");
+    return 0;
+}
+
+fn t_properties() {
+    test_group("bdf: which lines state the ascent and descent");
+    o_line(o_props("STARTPROPERTIES 1\nFONT_DESCENT 2\nENDPROPERTIES\n"), 1, 7, 7, 3, "FONT_DESCENT alone");
+    o_line(o_props("STARTPROPERTIES 2\nFONT_ASCENT 0\nFONT_DESCENT 255\nENDPROPERTIES\n"), 1, 7, 0, 255, "0 and 255");
+    # Every other property, also one whose name is as long as FONT_ASCENT or
+    # FONT_DESCENT less a letter or so: PIXEL_SIZE, RESOLUTION_X.
+    var p = "STARTPROPERTIES 4\nFONT_ASCENT 9\nFONT_DESCENT 2\nPIXEL_SIZE 16\nRESOLUTION_X 75\nENDPROPERTIES\n";
+    o_line(o_props(p), 1, 7, 9, 2, "other numbers after them");
+    p = "STARTPROPERTIES 2\nFONT_DESCENT 2\nFONT_ASCENT 9\nENDPROPERTIES\n";
+    o_line(o_props(p), 1, 7, 9, 2, "the descent first");
+    p = "FONT_ASCENT 9\nFONT_DESCENT 2\nSTARTPROPERTIES 1\nPIXEL_SIZE 16\nENDPROPERTIES\n";
+    o_line(o_props(p), 1, 7, 7, 3, "in front of the properties");
+    p = "STARTPROPERTIES 1\nPIXEL_SIZE 16\nENDPROPERTIES\nFONT_ASCENT 9\nFONT_DESCENT 2\n";
+    o_line(o_props(p), 1, 7, 7, 3, "and behind them");
+    return 0;
+}
+
+fn t_pcf_place() {
+    test_group("pcf: placing by the box");
+    # Bits right of the box, with a box that is not at the pen: as t_stray,
+    # whose glyphs are all at x 0, y 0.
+    on = 0; o_glyph(65, 8, 5, 2, 0 - 2, 0 - 1, 0); o_glyph(66, 8, 4, 2, 0 - 2, 0 - 1, 0);
+    o_pcf();
+    memset(ob + o_bmp + 8 + 2 * 4 + 16, 0xFF, 16);
+    var id = o_ok(1, "a 5-pixel font left of the pen");
+    assert_eq(kashi_font_row(id, 65, 0), 0xFF, "the cell's own box keeps them");
+    assert_eq(kashi_font_row(id, 65, 1), 0xFF, "in every row");
+    assert_eq(kashi_font_row(id, 66, 1), 0xF0, "a narrower box loses them");
+    # One corner in common with the cell, and one side as long as the
+    # other corner's distance from the pen.
+    var p = 0;
+    while (p < 4) {
+        o_pad = p;
+        on = 0; o_glyph(65, 8, 12, 4, 0 - 2, 0 - 1, 4321); o_glyph(66, 8, 8, 4, 0 - 2, 0 - 1, 1234);
+        o_glyph(67, 8, 12, 2, 0 - 2, 1, 7777); o_glyph(68, 8, 3, 4, 0 - 2, 0 - 1, 5555);
+        o_pcf();
+        assert_eq(o_wrong(o_ok(1, "boxes with the cell's top left corner")), 0, "each pixel in its place");
+        # 32 pixels wide, but not the cell.
+        on = 0; o_glyph(65, 8, 32, 4, 0, 0, 40 * 3); o_glyph(66, 8, 32, 2, 0, 1, 1); o_glyph(67, 8, 32, 1, 0, 0, 999);
+        o_pcf();
+        assert_eq(o_wrong(o_ok(1, "a 32-pixel box lower than the cell")), 0, "each pixel in its place");
+        p = p + 1;
+    }
+    o_plain();
+    return 0;
+}
+
+fn t_pcf_sides() {
+    test_group("pcf: a box over 32 without an area");
+    on = 0; o_glyph(65, 8, 5, 5, 0, 0, 1234); o_glyph(66, 8, 33, 0, 0, 0, 999); o_pcf(); o_no(1, "33 columns, no rows");
+    on = 0; o_glyph(65, 8, 5, 5, 0, 0, 1234); o_glyph(66, 8, 0, 33, 0, 0, 999); o_pcf(); o_no(1, "33 rows, no columns");
+    on = 0; o_glyph(65, 8, 5, 5, 0, 0, 1234); o_glyph(66, 8, 32, 0, 0, 0, 999); o_pcf(); o_ok(1, "32 columns, no rows");
+    # A font of no glyphs whose METRICS table ends the file. (Poison mode finds
+    # writes past a block, not reads: only the answer is checked here.)
+    on = 0; o_order = "BEAM"; o_pcf(); o_no(1, "no glyphs");
+    o_plain();
+    return 0;
+}
+
+fn t_pcf_offsets() {
+    test_group("pcf: glyph rows past the table, but inside the file");
+    # BDF_ENCODINGS follows, so only the table's own end can refuse them.
+    var i = 0;
+    while (i < 2) {
+        on = 0; o_glyph(65, 8, 8, 8, 0, 0, 1234); o_glyph(66, 8, 8, 8, 0, 0, 4321);
+        o_pcf(); o_p32(o_bmp + 8 + i * 4, 36, o_be); o_no(1, "two glyphs of one size: 4 bytes past");
+        o_pcf(); o_p32(o_bmp + 8 + i * 4, 32, o_be); o_ok(1, "at the end");
+        o_pad = 0;
+        on = 0; o_glyph(65, 8, 1, 1, 0, 0, 0); o_glyph(66, 8, 1, 1, 0, 0, 0);
+        o_pcf(); o_p32(o_bmp + 8 + i * 4, 2, o_be); o_no(1, "glyphs of one byte: past the end");
+        o_pad = 2;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn t_pcf_index() {
+    test_group("pcf: glyph numbers over 255, in both byte orders");
+    o_be = 0;
+    while (o_be < 2) {
+        on = 0;
+        var i = 0;
+        while (i < 300) {
+            var cp = 299 - i;
+            if (cp > 255) { cp = 0 - 1; }
+            o_glyph(cp, i % 11, 9, 2, 0, 0, 1000 + i);
+            i = i + 1;
+        }
+        o_pcf();
+        var id = o_ok(1, "300 glyphs");
+        i = 0; var bad = 0;
+        while (i < 256) {
+            if (kashi_font_ptr(id, i) != kashi_rt_glyph_ptr(id, 299 - i)) { bad = bad + 1; }
+            i = i + 1;
+        }
+        assert_eq(bad, 0, "each codepoint has its glyph");
+        # A cell that names a glyph the font has not maps nothing.
+        on = 0; o_glyph(65, 8, 5, 5, 0, 0, 1234); o_glyph(66, 8, 4, 5, 0, 0, 1234); o_pcf();
+        var enc = obn - 14 - 512 - 2;
+        o_p16(enc + 14 + 65 * 2, 2, o_be);
+        id = o_ok(1, "one cell too high");
+        assert_eq(load64(_kashi_rt_get(id) + _KASHI_RT_UCOUNT), 1, "leaves one codepoint");
+        assert_eq(kashi_font_ptr(id, 65), 0, "without 'A'");
+        o_p16(enc + 14 + 66 * 2, 2, o_be);
+        o_no(1, "no cell that names a glyph");
+        o_be = o_be + 1;
+    }
+    o_plain();
+    return 0;
+}
+
+# A table smaller than its own first fields, at the end of the file. Only the
+# answer is checked: a read past the copy shows neither here nor under
+# CYRIUS_POISON=1, which finds writes.
+fn t_pcf_stubs() {
+    test_group("pcf: tables cut inside their head");
+    o_comp = 0;
+    while (o_comp < 2) {
+        var i = 0;
+        while (i < 3) {
+            if (i == 0) { o_order = "BEAM"; }
+            if (i == 1) { o_order = "MEAB"; }
+            if (i == 2) { o_order = "MBAE"; }
+            on = 0; o_glyph(65, 8, 5, 5, 0, 0, 1234);
+            o_pcf();
+            var at = _kashi_pcf_load32(ob, 20 + 2 * 16, 0);
+            var size = 0;
+            var wrong = 0;
+            var full = 14;                   # what one glyph needs
+            if (i == 0) { full = 20 - 9 * o_comp; }
+            while (size < full) {
+                o_p32(16 + 2 * 16, size, 0);
+                obn = at + size;
+                var t = alloc(obn);
+                memcpy(t, ob, obn);
+                var hdr[56]; var ctx[144];
+                if (kashi_pcf_parse_header(t, obn, &hdr, &ctx) != KASHI_PCF_EFORMAT) { wrong = wrong + 1; }
+                if (kashi_load_pcf(t, obn) != 0 - KASHI_EFORMAT) { wrong = wrong + 1; }
+                size = size + 1;
+            }
+            assert_eq(wrong, 0, "the last table too short");
+            i = i + 1;
+        }
+        o_comp = o_comp + 1;
+    }
+    o_plain();
+    # A table that says it goes on past the file, in the public parser.
+    on = 0; o_glyph(65, 8, 5, 5, 0, 0, 1234);
+    var n = 0;
+    while (n < 3) {
+        o_pcf();
+        o_p32(16 + n * 16, obn, 0);
+        var h2[56]; var c2[144];
+        assert_eq(kashi_pcf_parse_header(ob, obn, &h2, &c2), KASHI_PCF_EFORMAT, "a table longer than the file");
+        n = n + 1;
+    }
+    return 0;
+}
+
+# A PCF larger than a stream's 16 KiB window gives the font memory gives,
+# glyph for glyph, also when the stream has to pass more than a window.
+fn t_pcf_window() {
+    test_group("pcf stream: a font larger than the window");
+    var gaps: i64[4];
+    gaps[0] = 0; gaps[1] = 5000; gaps[2] = 16384; gaps[3] = 40000;
+    o_asc = 5; o_desc = 5;
+    var g = 0;
+    while (g < 4) {
+        o_comp = 0;
+        while (o_comp < 2) {
+            on = 0;
+            var i = 0;
+            while (i < 256) { o_glyph(i, i % 20, 20, 20 - i % 3, 0, 0, 5000 + i); i = i + 1; }
+            memset(ob, 0, 262144);
+            o_gap = gaps[g];
+            o_pcf();
+            var t = alloc(obn);
+            memcpy(t, ob, obn);
+            var a = kashi_load_pcf(t, obn);
+            assert_gte(a, KASHI_RT_FONT_BASE, "loads from memory");
+            var step = 1000;
+            while (step < 40000) {
+                o_at = 0; o_step = step;
+                var b = kashi_load_pcf_stream(&o_read, t);
+                assert_gte(b, KASHI_RT_FONT_BASE, "and from a stream");
+                if (b >= 0) { assert_eq(o_differ(a, b), 0, "the same font"); }
+                step = step + 19000;
+            }
+            o_comp = o_comp + 1;
+        }
+        g = g + 1;
+    }
+    memset(ob, 0, 262144);
+    o_plain();
+    return 0;
+}
+
+# 6,000 glyphs: METRICS (72,000 bytes) and the offsets (24,000) are kept
+# piece by piece, and METRICS is larger than the largest window.
+fn t_pcf_long_tables() {
+    test_group("pcf stream: tables larger than the window");
+    var few = og;
+    og = alloc(6000 * OG_SIZE);
+    on = 0;
+    var i = 0;
+    while (i < 6000) {
+        var cp = 0 - 1;
+        if (i >= 5800) { cp = i - 5800; }
+        o_glyph(cp, i % 250, 1 + i % 8, 2, 0, 0, 1000 + i);
+        i = i + 1;
+    }
+    memset(ob, 0, 262144);
+    o_pcf();
+    var t = alloc(obn);
+    memcpy(t, ob, obn);
+    var a = kashi_load_pcf(t, obn);
+    assert_eq(kashi_rt_font_count(a), 6000, "loads from memory");
+    o_at = 0; o_step = 5000;
+    var b = kashi_load_pcf_stream(&o_read, t);
+    assert_gte(b, KASHI_RT_FONT_BASE, "and from a stream");
+    if (b >= 0) { assert_eq(o_differ(a, b), 0, "the same font"); }
+    assert_eq(kashi_rt_glyph_advance(a, 5999), 5999 % 250, "with the last glyph's advance");
+    # Without memory for a table that is kept, the load fails.
+    var saved = ALLOC_MAX;
+    var total = kashi_font_total();
+    ALLOC_MAX = 71999;
+    o_at = 0;
+    b = kashi_load_pcf_stream(&o_read, t);
+    ALLOC_MAX = saved;
+    assert_eq(b, 0 - KASHI_EFORMAT, "no memory for METRICS");
+    assert_eq(kashi_font_total(), total, "nothing registered");
+    ALLOC_MAX = 72000;
+    o_at = 0;
+    b = kashi_load_pcf_stream(&o_read, t);
+    ALLOC_MAX = saved;
+    assert_gte(b, KASHI_RT_FONT_BASE, "72,000 bytes are enough: no block is larger than its table");
+    og = few;
+    memset(ob, 0, 262144);
+    return 0;
+}
+
+fn t_one_advance() {
+    test_group("a font whose glyphs all advance alike");
+    var pcf = 0;
+    while (pcf < 2) {
+        on = 0;
+        var i = 0;
+        while (i < 200) { o_glyph(i, 7, 4, 1, 0, 0, i % 4); i = i + 1; }
+        if (pcf == 0) { o_bdf(8, 1, 0, 0, 0, 0); }
+        if (pcf == 1) { o_pcf(); }
+        var id = o_ok(pcf, "200 glyphs");
+        assert_eq(load64(_kashi_rt_get(id) + _KASHI_RT_MET + _KASHI_MET_ADVS), 0, "keeps one advance, not 200");
+        assert_eq(kashi_rt_glyph_advance(id, 199), 7, "the last glyph's");
+        assert_eq(kashi_rt_glyph_advance(id, 200), 0, "none past it");
+        assert_eq(kashi_rt_glyph_advance(id, 0 - 1), 0, "nor before the first");
+        pcf = pcf + 1;
+    }
+    return 0;
+}
+
+fn t_builtin_advance() {
+    test_group("built-ins: an advance for exactly the codepoints with a glyph");
+    var f = 0; var bad = 0;
+    while (f < 3) {
+        var cp = 0 - 2;
+        while (cp < 0x2700) {
+            var want = 0;
+            if (kashi_font_ptr(f, cp) != 0) { want = kashi_font_width(f); }
+            if (kashi_font_advance(f, cp) != want) { bad = bad + 1; }
+            cp = cp + 1;
+        }
+        f = f + 1;
+    }
+    assert_eq(bad, 0, "control characters have neither");
+    return 0;
+}
+
+# Load `ob` with no block larger than `max` to be had, from memory and from
+# a stream: the code, and nothing registered.
+fn o_poor(pcf, max, what) {
+    var t = alloc(obn);
+    memcpy(t, ob, obn);
+    var saved = ALLOC_MAX;
+    var before = kashi_font_total();
+    var a = 0; var b = 0;
+    o_at = 0; o_step = 5000;
+    ALLOC_MAX = max;
+    if (pcf == 1) { a = kashi_load_pcf(t, obn); b = kashi_load_pcf_stream(&o_read, t); }
+    else { a = kashi_load_bdf(t, obn); b = kashi_load_bdf_stream(&o_read, t); }
+    ALLOC_MAX = saved;
+    assert_eq(a, 0 - KASHI_EFORMAT, what);
+    assert_eq(b, 0 - KASHI_EFORMAT, "and from a stream");
+    assert_eq(kashi_font_total(), before, "nothing registered");
+    return 0;
+}
+
+fn t_poor() {
+    test_group("a store or a table without memory");
+    # 1,000 glyphs of 128 bytes: the store is the largest block by far.
+    on = 0;
+    var few = og;
+    og = alloc(1000 * OG_SIZE);
+    var i = 0;
+    while (i < 1000) {
+        var cp = 0 - 1;
+        if (i < 256) { cp = i; }
+        o_glyph(cp, 8, 32, 32, 0, 0, i % 40);
+        i = i + 1;
+    }
+    memset(ob, 0, 262144);
+    o_pcf();
+    o_poor(1, 100000, "pcf: no store");
+    o_poor(1, 16384 + 4000, "pcf: nor with room for the tables only");
+    on = 256;
+    o_bdf(32, 32, 0, 0, 0, 0);
+    o_poor(0, 32767, "bdf: no store");
+    og = few;
+    memset(ob, 0, 262144);
+    return 0;
+}
+
+# A read function that fails behind the font's last byte, where it should
+# say 0. It says 0 in the end, so that a loader that keeps asking fails the
+# test instead of hanging it.
+var o_fails = 0;
+fn o_read_fail(ctx, dst, n) {
+    if (o_at == obn) {
+        o_fails = o_fails + 1;
+        if (o_fails > 100) { return 0; }
+        return 0 - 5;
+    }
+    return o_read(ctx, dst, n);
+}
+
+fn t_error_behind() {
+    test_group("stream: an error behind a complete font");
+    on = 0; o_glyph(65, 8, 5, 7, 1, 0 - 2, 1234);
+    o_step = 700;
+    o_bdf(8, 10, 0, 0 - 3, 0, 0);
+    o_at = 0; assert_gte(kashi_load_bdf_stream(&o_read, ob), KASHI_RT_FONT_BASE, "bdf: loads if 0 follows");
+    o_at = 0; assert_eq(kashi_load_bdf_stream(&o_read_fail, ob), 0 - KASHI_EINVAL, "EINVAL if an error follows");
+    o_pcf();
+    o_at = 0; assert_gte(kashi_load_pcf_stream(&o_read, ob), KASHI_RT_FONT_BASE, "pcf: loads if 0 follows");
+    o_at = 0; assert_eq(kashi_load_pcf_stream(&o_read_fail, ob), 0 - KASHI_EINVAL, "EINVAL if an error follows");
+    assert_eq(o_fails, 2, "one error is enough");
+    return 0;
+}
+
+# The caller's buffer can change while a font loads (a mapped file), so the
+# loader looks at each box again before it draws the glyph. Every box a
+# record can hold near a small cell, and the extremes:
+fn t_pcf_inside() {
+    test_group("pcf: a box that no longer fits the cell is not drawn");
+    var cell[40]; var m[40];
+    store64(&cell + _PCF_M_LEFT, 0 - 2); store64(&cell + _PCF_M_RIGHT, 3);
+    store64(&cell + _PCF_M_ASCENT, 4); store64(&cell + _PCF_M_DESCENT, 0 - 1);
+    var wrong = 0;
+    var inside = 0;
+    var i = 0;
+    while (i < 10000) {
+        # Ten values each: -5..4, for the ascent -4..5. The values at the ends
+        # that the lines below replace stand for the extremes of an i16.
+        var l = i % 10 - 5; var r = i / 10 % 10 - 5; var a = i / 100 % 10 - 4; var d = i / 1000 - 5;
+        if (l == 0 - 5) { l = 0 - 32768; }
+        if (r == 4) { r = 32767; }
+        if (a == 5) { a = 32767; }
+        if (d == 0 - 5) { d = 0 - 32768; }
+        if (d == 4) { d = 32767; }
+        store64(&m + _PCF_M_LEFT, l); store64(&m + _PCF_M_RIGHT, r);
+        store64(&m + _PCF_M_ASCENT, a); store64(&m + _PCF_M_DESCENT, d);
+        # Inside: it has pixels, and none of them is outside. The pixels'
+        # columns are l..r-1 and their rows 0 - d..a - 1 up from the baseline.
+        var want = 0;
+        if (l < r && 0 - d < a) {
+            want = 1;
+            if (l < 0 - 2 || r - 1 > 2 || a - 1 > 3 || 0 - d < 1) { want = 0; }
+        }
+        if (_kashi_pcf_inside(&m, &cell) != want) { wrong = wrong + 1; }
+        inside = inside + want;
+        i = i + 1;
+    }
+    assert_eq(wrong, 0, "each box");
+    assert_eq(inside, 15 * 6, "5 columns and 3 rows hold 15 x 6 boxes");
+    return 0;
+}
+
+# `ctx` is the caller's, and 0 is a fine one: file_read on descriptor 0.
+fn o_read0(ctx, dst, n) {
+    if (ctx != 0) { return 0 - 22; }
+    return o_read(ob, dst, n);
+}
+
+fn t_ctx_zero() {
+    test_group("stream: ctx 0, a font larger than the window");
+    on = 0;
+    var i = 0;
+    while (i < 256) { o_glyph(i, i % 20, 20, 20 - i % 3, 0, 0, 5000 + i); i = i + 1; }
+    memset(ob, 0, 262144);
+    o_step = 5000;
+    o_bdf(20, 20, 0, 0, 0, 0);
+    var a = kashi_load_bdf(ob, obn);
+    o_at = 0;
+    var b = kashi_load_bdf_stream(&o_read0, 0);
+    assert_gte(b, KASHI_RT_FONT_BASE, "bdf");
+    if (b >= 0) { assert_eq(o_differ(a, b), 0, "the same font"); }
+    memset(ob, 0, 262144);
+    o_gap = 5000; o_pcf(); o_gap = 0;
+    a = kashi_load_pcf(ob, obn);
+    o_at = 0;
+    b = kashi_load_pcf_stream(&o_read0, 0);
+    assert_gte(b, KASHI_RT_FONT_BASE, "pcf");
+    if (b >= 0) { assert_eq(o_differ(a, b), 0, "the same font"); }
+    memset(ob, 0, 262144);
+    return 0;
+}
+
+fn t_acc_directory() {
+    test_group("pcf: ACCELERATORS said to lie in the directory");
+    on = 0; o_glyph(65, 8, 5, 7, 1, 0 - 2, 1234);
+    o_asc = 11; o_desc = 3; o_be = 0;
+    # Its own entry as its table: format 2 is the type word there, ascent the
+    # offset field (8), descent the next entry's type (4).
+    o_pcf(); o_p32(12, 2, 0); o_p32(20, 8, 0);
+    o_line(o_ok(1, "inside the directory"), 0 - 1, 5, 5, 2, "the cell");
+    o_plain();
+    return 0;
+}
+
+# Each table's head across the end of the first 16 KiB window, at every byte.
+fn t_pcf_heads() {
+    test_group("pcf stream: a table's head across the window's end");
+    var wrong = 0;
+    o_be = 0;
+    while (o_be < 2) {
+        var n = 0;
+        while (n < 4) {
+            var k = 0;
+            while (k < 26) {
+                on = 0; o_glyph(65, 8, 5, 5, 0, 0 - 1, 1234); o_glyph(66, 9, 7, 3, 1, 0, 4321);
+                o_asc = 44; o_desc = 7;
+                memset(ob, 0, 65536);
+                o_pcf();
+                # Move table n and what follows it, so that it starts k bytes
+                # before the end of the window.
+                var at = _kashi_pcf_load32(ob, 20 + n * 16, 0);
+                var by = 16384 - k - at;
+                var i = obn;
+                while (i > at) { i = i - 1; store8(ob + i + by, load8(ob + i)); }
+                memset(ob + at, 0xA5, by);
+                obn = obn + by;
+                i = n;
+                while (i < 4) { o_p32(20 + i * 16, _kashi_pcf_load32(ob, 20 + i * 16, 0) + by, 0); i = i + 1; }
+                o_step = 5000;
+                var a = kashi_load_pcf(ob, obn);
+                o_at = 0;
+                var b = kashi_load_pcf_stream(&o_read, ob);
+                if (a < 0 || b < 0) { wrong = wrong + 1; }
+                else { if (o_differ(a, b) != 0 || kashi_font_ascent(b) != 44) { wrong = wrong + 1; } }
+                k = k + 1;
+            }
+            n = n + 1;
+        }
+        o_be = o_be + 1;
+    }
+    assert_eq(wrong, 0, "the font memory gives");
+    memset(ob, 0, 262144);
+    o_plain();
+    return 0;
+}
+
+# A BDF_ENCODINGS table of 256 x 256 cells is kept too, and may map nothing.
+fn t_pcf_cells() {
+    test_group("pcf stream: BDF_ENCODINGS");
+    on = 0; o_glyph(65, 8, 5, 5, 0, 0, 1234); o_glyph(66, 9, 7, 3, 1, 0, 4321);
+    memset(ob, 0, 262144);
+    o_pcf();
+    var enc = _kashi_pcf_load32(ob, 20 + 2 * 16, 0);
+    o_p32(16 + 2 * 16, 14 + 131072, 0);
+    o_p16(enc + 10, 255, o_be);
+    memset(ob + enc + 14 + 512, 255, 131072 - 512);
+    obn = enc + 14 + 131072;
+    var a = kashi_load_pcf(ob, obn);
+    var saved = ALLOC_MAX;
+    ALLOC_MAX = 131071;
+    o_at = 0; o_step = 5000;
+    var b = kashi_load_pcf_stream(&o_read, ob);
+    ALLOC_MAX = saved;
+    assert_eq(b, 0 - KASHI_EFORMAT, "no memory for the cells");
+    o_at = 0;
+    b = kashi_load_pcf_stream(&o_read, ob);
+    assert_gte(b, KASHI_RT_FONT_BASE, "loads with it");
+    if (b >= 0) { assert_eq(o_differ(a, b), 0, "the same font"); }
+    memset(ob + enc + 14, 255, 512);
+    o_at = 0;
+    assert_eq(kashi_load_pcf_stream(&o_read, ob), 0 - KASHI_EFORMAT, "no codepoint");
+    memset(ob, 0, 262144);
+    return 0;
+}
+
+# What a load does not know it says itself: nothing is left over from the
+# stack the calls before it used.
+fn o_soil(v) {
+    var b[16000];
+    var i = 0;
+    while (i < 16000) { store64(&b + i, v); i = i + 8; }
+    return load8(&b + v);
+}
+fn t_soil() {
+    test_group("a used stack");
+    on = 0; o_glyph(65, 8, 5, 7, 1, 0 - 2, 1234);
+    o_plain();
+    var v = 1;
+    while (v < 200) {
+        o_pcf();
+        o_soil(v);
+        o_line(kashi_load_pcf(ob, obn), 0 - 1, 5, 5, 2, "pcf without ACCELERATORS");
+        o_bdf(5, 7, 1, 0 - 2, 0, 0);
+        o_soil(v);
+        o_line(kashi_load_bdf(ob, obn), 0 - 1, 5, 5, 2, "bdf without properties");
+        v = v + 66;
+    }
+    return 0;
+}
+
+# Cut at every byte, ACCELERATORS included, from memory and from a stream.
+fn t_pcf_cut() {
+    test_group("pcf: cut at every byte");
+    on = 0; o_glyph(65, 8, 5, 7, 1, 0 - 2, 1234); o_glyph(66, 9, 7, 3, 1, 0, 4321);
+    o_asc = 5; o_desc = 2;
+    o_pcf();
+    var full = _kashi_pcf_load32(ob, 20 + 3 * 16, 0) + 14 + 512;     # behind BDF_ENCODINGS
+    var wrong = 0;
+    obn = 1;
+    while (obn < full) {
+        if (o_load(1) != 0 - KASHI_EFORMAT) { wrong = wrong + 1; }
+        obn = obn + 1;
+    }
+    assert_eq(wrong, 0, "EFORMAT each time");
+    o_ok(1, "whole");
+    o_plain();
+    return 0;
+}
+
+# The same through the loader. The font lies where the loader's glyph store
+# will be, so drawing glyph 0 rewrites the records of the glyphs behind it:
+# as many rows as before, but 968 higher.
+fn t_pcf_changed() {
+    test_group("pcf: metrics that change during the load");
+    o_plain();
+    on = 0;
+    var i = 0;
+    while (i < 40) { o_glyph(i, i, 32 - i / 39, 32, 0, 0, 5000 + i); i = i + 1; }
+    o_order = "MBEA";
+    o_pcf();
+    var recs = _kashi_pcf_load32(ob, 20, 0) + 8;
+    var rows = _kashi_pcf_load32(ob, 20 + 16, 0) + 8 + 40 * 4 + 16;
+    i = recs + 12;
+    while (i + 12 <= 128) {
+        o_p16(rows + i, 0, o_be); o_p16(rows + i + 2, 32, o_be); o_p16(rows + i + 4, 1, o_be);
+        o_p16(rows + i + 6, 1000, o_be); o_p16(rows + i + 8, 0 - 968, o_be); o_p16(rows + i + 10, 0, o_be);
+        i = i + 12;
+    }
+    assert_gt(i, recs + 24, "a record behind glyph 0's is rewritten");
+    o_ok(1, "loads where nothing changes it");
+    var a = alloc(5120);
+    var guard = alloc(5120);
+    var next = guard + (guard - a);
+    store8(next, 0x5C);
+    var c = alloc(5120);
+    # Whether the next block lies where the font is put is up to the allocator:
+    # if it does not, the lines below would test nothing.
+    var lands = 0;
+    if (c == next && load8(c) == 0x5C) { lands = 1; }
+    assert_eq(lands, 1, "the glyph store will lie where the font is");
+    if (lands == 1) {
+        memset(c, 0x33, 5120);
+        next = c + (guard - a);
+        memcpy(next, ob, obn);
+        assert_eq(kashi_load_pcf(next, obn), 0 - KASHI_EFORMAT, "refused");
+        i = 0;
+        while (i < 5120 && load8(c + i) == 0x33) { i = i + 1; }
+        assert_eq(i, 5120, "nothing written in front of the store");
+    }
+    o_plain();
+    return 0;
+}
+
+# A read error at every call, for a good PCF and one damaged in each place the
+# loader checks: EINVAL each time, and EFORMAT only without the error. With no
+# gap the font fits the first window, where an error can come behind the damage;
+# the other gaps put METRICS, the offsets and BITMAPS across a window's end.
+var o_trip = 0;
+var o_calls = 0;
+fn o_read_trip(ctx, dst, n) {
+    o_calls = o_calls + 1;
+    if (o_calls == o_trip) { return 0 - 5; }
+    return o_read(ctx, dst, n);
+}
+
+fn o_damage(k) {
+    var bits = _kashi_pcf_load32(ob, 20 + 2 * 16, 0);
+    var enc = _kashi_pcf_load32(ob, 20 + 3 * 16, 0);
+    if (k == 1) { o_p32(8, PCF_TYPE_METRICS, 0); }                         # two METRICS
+    if (k > 1 && k < 5) { o_p32(8 + (k - 1) * 16, PCF_TYPE_SWIDTHS, 0); }  # a table missing
+    if (k == 5) { o_p32(16 + 16, 7, 0); }                  # METRICS without a head
+    if (k == 6) { o_p16(o_met + 8 + 2, 33, o_be); }        # a box of 33 columns
+    if (k == 7) { o_p32(16 + 2 * 16, 7, 0); }              # BITMAPS without a head
+    if (k == 8) { o_p32(bits + 4, 299, o_be); }            # another glyph count
+    if (k == 9) { o_p32(bits + 8, 1000000, o_be); }        # rows past the table
+    if (k == 10) { o_p16(enc + 4, 256, o_be); }            # an empty range of cells
+    if (k == 11) { memset(ob + enc + 14, 255, 512); }      # no codepoint
+    if (k == 12) { o_p32(16 + 3 * 16, 14 + 512 + 9000, 0); obn = obn + 9000; }    # fine: more than its cells
+    return 0;
+}
+
+fn t_pcf_errors() {
+    test_group("pcf stream: an error at every call, for good and damaged fonts");
+    var few = og;
+    og = alloc(300 * OG_SIZE);
+    on = 0;
+    var i = 0;
+    while (i < 300) {
+        var cp = 0 - 1;
+        if (i < 256) { cp = i; }
+        o_glyph(cp, 8, 1 + i % 8, 4, 0, 0, 1000 + i);
+        i = i + 1;
+    }
+    o_plain();
+    o_asc = 5; o_desc = 2;
+    var gaps: i64[4];
+    gaps[0] = 0; gaps[1] = 7000; gaps[2] = 9600; gaps[3] = 10000;
+    var g = 0;
+    while (g < 4) {
+        o_gap = gaps[g];
+        var wrong = 0;
+        var bad = 0;
+        var k = 0;
+        while (k < 13) {
+            memset(ob, 0, 262144);
+            o_pcf();
+            o_damage(k);
+            o_step = 1500; o_trip = 0; o_at = 0;
+            var id = kashi_load_pcf_stream(&o_read_trip, ob);
+            if (k == 0 || k == 12) { if (id < 0) { wrong = wrong + 1; } }
+            else { if (id != 0 - KASHI_EFORMAT) { wrong = wrong + 1; } }
+            var more = 1;
+            while (more == 1) {
+                o_trip = o_trip + 1; o_calls = 0; o_at = 0;
+                id = kashi_load_pcf_stream(&o_read_trip, ob);
+                if (o_calls < o_trip) { more = 0; }        # it never came to that call
+                else { if (id != 0 - KASHI_EINVAL) { bad = bad + 1; } }
+            }
+            if (o_trip < 8) { wrong = wrong + 1; }
+            k = k + 1;
+        }
+        assert_eq(wrong, 0, "without an error: a font, or EFORMAT");
+        assert_eq(bad, 0, "EINVAL at every call");
+        g = g + 1;
+    }
+    og = few;
+    memset(ob, 0, 262144);
+    o_plain();
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    kashi_font_init();
+    og = alloc(300 * OG_SIZE);
+    ob = alloc(1048576);
+    o_plain();
+    t_sweep();
+    t_bdf_boxes();
+    t_stray();
+    t_advance();
+    t_line();
+    t_twins();
+    t_pcf_cell();
+    t_pcf_line();
+    t_pcf_order();
+    assert_eq(o_bad, 0, "every load above gave the same from a stream");
+    t_clear();
+    t_codepoint_ends();
+    t_loose_rows();
+    t_cut_box();
+    t_properties();
+    t_pcf_place();
+    t_pcf_sides();
+    t_pcf_offsets();
+    t_pcf_index();
+    t_pcf_stubs();
+    t_pcf_window();
+    t_pcf_long_tables();
+    t_one_advance();
+    t_builtin_advance();
+    t_poor();
+    t_error_behind();
+    t_pcf_inside();
+    t_pcf_changed();
+    t_ctx_zero();
+    t_acc_directory();
+    t_pcf_heads();
+    t_pcf_cells();
+    t_soil();
+    t_pcf_cut();
+    t_pcf_errors();
+    # An exit code keeps 8 bits: 256 failures would read as success.
+    var failed = assert_summary();
+    if (failed > 255) { return 255; }
+    return failed;
+}
+
+var r = main();
+syscall(SYS_EXIT, r);

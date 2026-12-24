@@ -1,6 +1,6 @@
 # Loading PSF fonts at runtime
 
-> **Last Updated**: 2026-12-23 (1.4.0 — what built-in fonts map; 1.3.1 — compressed fonts, a table cut off at its start, the text format's limits; 1.2.1 — return convention, stride and attach-error corrections, the consumer include; 1.1.0 — built-in addressing note: codepoints map through `kashi_cp437_from_unicode`; 0.7.2 added sidecar Unicode tables)
+> **Last Updated**: 2026-12-23 (1.5.0 — ranges and sequences in text tables, streams; 1.4.0 — what built-in fonts map; 1.3.1 — compressed fonts, a table cut off at its start, the text format's limits; 1.2.1 — return convention, stride and attach-error corrections, the consumer include; 1.1.0 — built-in addressing note: codepoints map through `kashi_cp437_from_unicode`; 0.7.2 added sidecar Unicode tables)
 
 The **library face** (`src/lib.cyr`; consumers vendor it as `lib/kashi.cyr` from `dist/kashi.cyr`) can import [PC Screen Font][psf] files
 (PSF1 and PSF2) at runtime and serve their glyphs through the same accessor
@@ -35,6 +35,10 @@ if (id < 0) {
 
 # Or from a buffer you already hold (e.g. an embedded asset):
 var id2 = kashi_load_psf(buf, len);
+
+# Or from a pipe or a decompressor, through a read function (1.5.0;
+# ../api/loading.md, "Loading from a stream"):
+var id4 = kashi_load_psf_stream(&file_read, 0);      # standard input
 
 # Or register a raw 8-wide glyph table directly (bytes are copied):
 var id3 = kashi_register_font(8, 16, glyph_bytes, 256);
@@ -171,6 +175,9 @@ e.g., LATIN CAPITAL A and GREEK CAPITAL ALPHA rendering identically).
 0x0041   U+0041 U+0391    # 'A' or Greek Alpha
 0x0042   U+0042
 0xFFFD   U+FFFD U+FFFC    # replacement chars
+0x0061-0x007a   idem           # since 1.5.0: glyphs 0x61..0x7a draw their own numbers
+0x0080-0x008f   U+0410-U+041F  # since 1.5.0: a range of glyphs, a range of codepoints
+0x00f0   U+0066, U+0069        # since 1.5.0: the sequence <f i>, one glyph
 ```
 
 ```cyrius
@@ -189,11 +196,8 @@ var rc2 = kashi_attach_unicode_text_file(id, "/path/to/font.tab");
   reclaims at process exit). No "merge" mode.
 - Out-of-range glyph indices in the text are silently skipped
   (matches the binary path's `if (glyph < count)` guard).
-- The text attach reads single codepoints only. A line with a
-  comma-joined sequence (`U+0041, U+0300`) or a glyph range (`0x21-0x7e
-  idem`), both of which the kbd tools use, makes the whole attach
-  `0 - KASHI_EFORMAT`. For ligatures attach a binary table
-  ([details](../api/attach.md#text-attach-psfgettable-format)).
+- One malformed line makes the whole text attach `0 - KASHI_EFORMAT`, and the
+  font keeps its map ([the grammar](../api/attach.md#text-attach-psfgettable-format)).
 
 ## Limits
 

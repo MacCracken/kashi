@@ -1,20 +1,21 @@
 # kashi — Roadmap
 
-> **Last Updated**: 2026-12-23 (1.4.0)
+> **Last Updated**: 2026-12-23 (1.5.0)
 >
 > Forward-facing only. What shipped is in [`CHANGELOG.md`](../../CHANGELOG.md);
 > the live state is in [`state.md`](state.md).
 >
 > **The hardening line is done**: 1.3.0 (audit 2026-10-30) and 1.3.1 (audit
-> 2026-12-23). 1.4.0 widened what the built-in fonts can draw. The milestones
-> below each wait for a consumer to need them, or for something outside kashi.
+> 2026-12-23). 1.4.0 widened what the built-in fonts can draw, 1.5.0 which
+> fonts load. The milestones below each wait for a consumer to need them, or
+> for something outside kashi.
 >
 > The version numbers set an order, not a schedule. If a later milestone's
 > trigger arrives first, that milestone ships first and the rest renumber.
 > Toolchain pin moves fall in between as patch releases (see *Moving the
 > cyrius pin* below).
 
-## 1.4.x — More Unicode coverage (when a consumer names a glyph)
+## 1.6.x — More Unicode coverage (when a consumer names a glyph)
 
 1.4.0 added CP437's pictures, thirteen marks and the aliases
 ([ADR 0013](../adr/0013-pictures-marks-and-aliases.md)). Further cells are
@@ -41,24 +42,22 @@ appended after `KASHI_EXT_LAST` the same way. Candidates:
 **Trigger:** a consumer shows a blank cell, '?' or '�' for a codepoint it
 actually draws.
 
-## 1.5.x — Loader breadth (when a font a consumer needs won't load)
+## 1.7.x — Larger fonts (when a consumer has a use for them)
 
-- **BDF lenient-BBX.** Accept per-glyph BBX variation by padding into the
-  FONTBOUNDINGBOX. Today the parser is strict
-  ([ADR 0008](../adr/0008-bdf-import.md)), which rejects display BDFs with
-  italic overhangs or descender variation.
-- **PCF per-glyph metrics.** The same for PCF, which today requires uniform
-  metrics ([ADR 0009](../adr/0009-pcf-import.md)).
-- **Streaming loads** (`kashi_load_*_stream`), for a consumer that cannot
-  hold the whole file in one buffer.
-- **The rest of the kbd text-table format** (audit 2026-12-23, P2). Glyph
-  ranges (`0x21-0x7e idem`, `0x00-0x1f U+25e6`) and comma-joined sequences
-  (`U+0041, U+0300`). The text attach refuses both today, and 35 of the 63
-  `.uni` files kbd ships use ranges. The audit's prototype matched
-  `psfaddtable` on all 62 that `psfaddtable` takes.
+1.5.0 loads 1,869 of the 2,098 real BDF and PCF fonts in
+[ADR 0014](../adr/0014-own-boxes-metrics-and-streams.md). 226 of the other 229
+have a cell over 32 pixels a side. Two ways to take them, which can be
+combined:
 
-**Trigger:** a real font a consumer must render fails to load, or needs a
-bigger buffer than the consumer can give.
+- **A 64-pixel cell.** It takes all but six of the PCFs. The caps are in every
+  parser, `scratch` buffers grow from 128 to 512 bytes, and so does the
+  `dest_size` that callers of the parser functions are told to provide.
+- **Cells kept per glyph.** 154 of the 226 have no single glyph over 32
+  pixels; only the cell around all of them is. It needs a drawing call that
+  returns a glyph's own box, because the frozen accessors promise one stride
+  per font.
+
+**Trigger:** a consumer wants to draw a font whose cell is over 32 pixels.
 
 ## 1.x.x — Later, gated on something outside kashi
 
@@ -69,6 +68,23 @@ bigger buffer than the consumer can give.
   window. **Gate:** a consumer that loads or attaches fonts from more than
   one thread.
 
+- **One call for any font's cell size.** The layout functions of 1.5.0 answer
+  for every font id. Width, height and stride come from `kashi_font_*` for a
+  built-in and `kashi_rt_font_*` for a runtime font, so each renderer writes
+  that branch itself. Three additive functions would end it.
+  **Gate:** a consumer that draws built-in and runtime fonts with one renderer.
+- **Less memory for a PSF with sequences.** A table of nothing but short
+  sequences keeps 28 times its size, a third of it room for a sort that sorted
+  tables don't need (audit 2026-12-23, 1.5.0). **Gate:** a consumer that
+  loads many such fonts, or untrusted ones.
+- **A better baseline for PSF fonts.** They don't state one, so kashi answers
+  the cell's bottom edge; in 132 of 136 real PSFs the letters stand higher.
+  The bottom row of 'H' would be a good guess for most. **Gate:** a
+  consumer that sets PSF text next to another font.
+- **A way to learn a font's character set.** kashi takes a BDF's or PCF's
+  codes as Unicode, and 728 of the 1,558 PCFs that load have another encoding.
+  The font says so (`CHARSET_REGISTRY`), but a consumer cannot ask kashi.
+  **Gate:** a consumer that lets users pick any installed font.
 - **A fourth built-in font** (id 3, e.g. a denser cell for agnos). It is
   additive in the freestanding core. `KASHI_RT_FONT_BASE` moves 3 → 4, which
   is semver-compatible because consumers reference the constant by name.

@@ -35,6 +35,17 @@ fn k_load() {
 fn k_rejects(what) { assert_eq(k_load(), 0 - KASHI_EFORMAT, what); return 0; }
 fn k_accepts(what) { var id = k_load(); assert_gte(id, KASHI_RT_FONT_BASE, what); return id; }
 
+# Refused by the public glyph cursor, which takes uniform fonts only; the
+# loader may take the same font (1.5.0, ADR 0014).
+fn k_cursor_rejects(what) {
+    var hdr[56]; var ctx[32]; var g[24]; var d[128];
+    assert_eq(kashi_bdf_parse_header(kb, kn, &hdr, &ctx), KASHI_BDF_OK, "the header parses");
+    var at = load64(&hdr + BDF_PH_DATAOFF);
+    assert_eq(kashi_bdf_next_glyph(kb, at, kn, &ctx, &d, 128, &g), KASHI_BDF_EFORMAT, what);
+    assert_eq(load64(&g + BG_NEXT), at, "and it stays where it was");
+    return 0;
+}
+
 # One-glyph font with replaceable lines; 0 keeps the default.
 fn k_font(first, fbb, props, chars, enc, bbx, row) {
     k_reset();
@@ -151,7 +162,12 @@ fn t_bdf_hex() {
     k_font(0, 0, 0, 0, 0, 0, "0`\n"); k_rejects("'`'");
     k_font(0, 0, 0, 0, 0, 0, "0g\n"); k_rejects("'g'");
     k_font(0, 0, 0, 0, 0, 0, "F\n"); k_rejects("one digit");
-    k_font(0, 0, 0, 0, 0, 0, "F000\n"); k_rejects("four digits on an 8-wide row");
+    k_font(0, 0, 0, 0, 0, 0, "A500\n"); k_cursor_rejects("four digits on an 8-wide row");
+    id = k_accepts("the loader drops the surplus byte (1.5.0)");
+    assert_eq(kashi_font_row(id, 0x41, 0), 0xA5, "and keeps the first");
+    k_font(0, 0, 0, 0, 0, 0, "A5000\n"); k_rejects("an odd number of digits");
+    k_font(0, 0, 0, 0, 0, 0, "A50G\n"); k_rejects("a surplus byte that is not hex");
+    k_font(0, 0, 0, 0, 0, 0, "A5 00\n"); k_rejects("two numbers on a row");
     return 0;
 }
 
@@ -184,10 +200,15 @@ fn t_bdf_structure() {
     k_rejects("ENCODING twice");
     k_font(0, 0, 0, 0, 0, "BBX 8 2 0 0\nBBX 8 2 0 0\n", 0);
     k_rejects("BBX twice");
-    k_font(0, 0, 0, 0, 0, "BBX 7 2 0 0\n", 0); k_rejects("BBX width");
-    k_font(0, 0, 0, 0, 0, "BBX 8 1 0 0\n", 0); k_rejects("BBX height");
-    k_font(0, 0, 0, 0, 0, "BBX 8 2 1 0\n", 0); k_rejects("BBX x");
-    k_font(0, 0, 0, 0, 0, "BBX 8 2 0 -1\n", 0); k_rejects("BBX y");
+    # Each field of BBX, off by one. The cursor refuses them all. The loader
+    # takes the narrower box; the others lose ink or leave a row over
+    # (tests/own_box.tcyr has the rules).
+    k_font(0, 0, 0, 0, 0, "BBX 7 2 0 0\n", 0); k_cursor_rejects("BBX width");
+    var id = k_accepts("BBX width: the loader takes it (1.5.0)");
+    assert_eq(kashi_font_row(id, 0x41, 1), 0x0E, "less the pixel outside the box");
+    k_font(0, 0, 0, 0, 0, "BBX 8 1 0 0\n", 0); k_cursor_rejects("BBX height"); k_rejects("a row too many");
+    k_font(0, 0, 0, 0, 0, "BBX 8 2 1 0\n", 0); k_cursor_rejects("BBX x"); k_rejects("ink right of the cell");
+    k_font(0, 0, 0, 0, 0, "BBX 8 2 0 -1\n", 0); k_cursor_rejects("BBX y"); k_rejects("ink below the cell");
     return 0;
 }
 
@@ -277,9 +298,11 @@ fn t_bdf_lost_lines() {
     return 0;
 }
 
-# The glyph store is reserved from what the input can hold, not from CHARS.
+# The glyph store is reserved from what the input can hold, not from CHARS
+# alone. Since 1.5.0 a glyph need not have a row, so the shortest is 48 bytes
+# and the bound is 144 bytes of store for each.
 fn t_bdf_reserve() {
-    test_group("bdf glyph store: bounded by half the input");
+    test_group("bdf glyph store: bounded by the input");
     var n = 100000;
     kb = alloc(n);
     memset(kb, 0x78, n);
@@ -296,7 +319,16 @@ fn t_bdf_reserve() {
     var id = kashi_load_bdf(kb, n);
     used = alloc_used() - used;
     assert_gte(id, KASHI_RT_FONT_BASE, "one glyph and 100 KB of filler loads");
-    assert_lt(used, 50000, "and keeps under half its size (1.3.0: 436 KB)");
+    assert_lt(used, 302000, "and keeps three times its size (CHARS alone: 9.4 MB)");
+    # A CHARS that tells the truth is all that is reserved.
+    var at = 0;
+    while (load8(kb + at) != 0x36) { at = at + 1; }
+    memcpy(kb + at, "00001", 5);
+    used = alloc_used();
+    id = kashi_load_bdf(kb, n);
+    used = alloc_used() - used;
+    assert_gte(id, KASHI_RT_FONT_BASE, "CHARS 1 loads too");
+    assert_lt(used, 400, "and keeps its one glyph");
     # The smallest records there are: the bound drops none of them.
     k_reset();
     k_add("STARTFONT 2.1\nFONTBOUNDINGBOX 9 4 0 0\nCHARS 65536\n");
@@ -308,6 +340,139 @@ fn t_bdf_reserve() {
     k_add("ENDFONT");
     id = k_accepts("200 smallest 9x4 records load");
     assert_eq(kashi_rt_font_count(id), 200, "all 200 are kept");
+    return 0;
+}
+
+# --- the public glyph cursor's own answers ---
+
+# Each glyph is refused by kashi_bdf_next_glyph with KASHI_BDF_EFORMAT, not
+# with another code: the loader turns every code into EFORMAT, so only the
+# cursor itself can show it.
+fn c_refuses(glyph, what) {
+    k_reset();
+    k_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 1\n");
+    k_add(glyph);
+    k_cursor_rejects(what);
+    return 0;
+}
+
+fn t_cursor_codes() {
+    test_group("bdf cursor: what is malformed is EFORMAT");
+    c_refuses("STARTCHAR A\nSTARTCHAR B\n", "a glyph inside a glyph");
+    c_refuses("STARTCHAR A\nENDFONT\n", "ENDFONT inside a glyph");
+    c_refuses("STARTCHAR A\nENCODING 65\nENCODING 66\n", "two ENCODING lines");
+    c_refuses("STARTCHAR A\nENCODING x\n", "ENCODING without a number");
+    c_refuses("STARTCHAR A\nBBX 8 2 0 0\nBBX 8 2 0 0\n", "two BBX lines");
+    c_refuses("STARTCHAR A\nBBX 8 2 0\n", "BBX with three numbers");
+    c_refuses("STARTCHAR A\nENCODING 65\nBITMAP\nF0\n0F\nENDCHAR\n", "no BBX");
+    c_refuses("STARTCHAR A\nBBX 8 2 0 0\nBITMAP\nF0\n0F\nENDCHAR\n", "no ENCODING");
+    c_refuses("STARTCHAR A\nENCODING 65\nBBX 8 2 0 0\nENDCHAR\n", "no BITMAP");
+    c_refuses("STARTCHAR A\nENCODING 65\nBBX 8 2 0 0\nBITMAP\nF0\n0G\nENDCHAR\n", "a row that is not hex");
+    c_refuses("STARTCHAR A\nENCODING 65\nBBX 8 2 0 0\nBITMAP\nF0\n0F\n00\nENDCHAR\n", "a row too many");
+    # The lines end inside the glyph: malformed too, not END.
+    c_refuses("STARTCHAR A\nENCODING 65\n", "cut before BBX");
+    c_refuses("STARTCHAR A\nENCODING 65\nBBX 8 2 0 0\nBITMAP\nF0\n", "cut between rows");
+    c_refuses("STARTCHAR A\nENCODING 65\nBBX 8 2 0 0\nBITMAP\nF0\n0F\n", "cut before ENDCHAR");
+    return 0;
+}
+
+fn t_cursor_next() {
+    test_group("bdf cursor: where it goes on");
+    var hdr[56]; var ctx[32]; var g[24]; var d[2];
+    k_font(0, 0, 0, 0, 0, 0, 0);
+    k_add("COMMENT after the font\n");
+    kashi_bdf_parse_header(kb, kn, &hdr, &ctx);
+    assert_eq(kashi_bdf_next_glyph(kb, load64(&hdr + BDF_PH_DATAOFF), kn, &ctx, &d, 2, &g), KASHI_BDF_OK, "the glyph");
+    var at = load64(&g + BG_NEXT);
+    assert_eq(load8(kb + at + 3), 0x46, "goes on at the ENDFONT line");
+    assert_eq(kashi_bdf_next_glyph(kb, at, kn, &ctx, &d, 2, &g), KASHI_BDF_OK, "ENDFONT");
+    assert_eq(load64(&g + BG_KIND), BG_KIND_END, "is END");
+    assert_eq(load64(&g + BG_NEXT), at + 8, "and goes on behind its line");
+    # Refused: the cursor stays where it was, before the line that is skipped.
+    k_reset();
+    k_add("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 1\n");
+    at = kn;
+    k_add("COMMENT x\nSTARTCHAR A\nBITMAP\n");
+    assert_eq(kashi_bdf_next_glyph(kb, at, kn, &ctx, &d, 2, &g), KASHI_BDF_EFORMAT, "a malformed glyph");
+    assert_eq(load64(&g + BG_NEXT), at, "goes on nowhere");
+    return 0;
+}
+
+# A line's numbers stand on that line.
+fn t_next_line() {
+    test_group("bdf: no number is taken from the next line");
+    k_font(0, "FONTBOUNDINGBOX\n8 2 0 0\n", 0, 0, 0, 0, 0); k_rejects("FONTBOUNDINGBOX");
+    k_font(0, 0, 0, "CHARS\n1\n", 0, 0, 0); k_rejects("CHARS");
+    k_font(0, 0, 0, 0, "ENCODING\n65\n", 0, 0); k_rejects("ENCODING");
+    k_font(0, 0, 0, 0, 0, "BBX\n8 2 0 0\n", 0); k_rejects("BBX");
+    k_font(0, 0, 0, 0, "ENCODING 65\nDWIDTH\n5 0\n", 0, 0);
+    assert_eq(kashi_font_advance(k_accepts("DWIDTH"), 65), 8, "DWIDTH: the cell width");
+    k_font(0, 0, "STARTPROPERTIES 2\nFONT_ASCENT\n9\nFONT_DESCENT 3\nENDPROPERTIES\n", 0, 0, 0, 0);
+    assert_eq(kashi_font_ascent(k_accepts("FONT_ASCENT")), 2, "FONT_ASCENT: the cell");
+    k_font(0, 0, "STARTPROPERTIES 2\nFONT_ASCENT 9\nFONT_DESCENT\n3\nENDPROPERTIES\n", 0, 0, 0, 0);
+    assert_eq(kashi_font_ascent(k_accepts("FONT_DESCENT")), 2, "FONT_DESCENT: the cell");
+    # A property may have any name, a keyword's too.
+    k_font(0, 0, "STARTPROPERTIES 2\nSTARTCHAR 1\nENDFONT 2\nENDPROPERTIES\n", 0, 0, 0, 0);
+    k_accepts("properties called STARTCHAR and ENDFONT");
+    return 0;
+}
+
+fn h_answers(text, want, what) {
+    var hdr[56]; var ctx[32];
+    k_reset(); k_add(text);
+    assert_eq(kashi_bdf_parse_header(kb, kn, &hdr, &ctx), want, what);
+    return 0;
+}
+
+# kashi_bdf_parse_header's own codes; the loader shows only that it failed.
+fn t_header_codes() {
+    test_group("bdf header: what is malformed is EFORMAT");
+    var bad = KASHI_BDF_EFORMAT;
+    h_answers("", bad, "nothing");
+    h_answers("COMMENT x\nSTARTFONT 2.1\n", bad, "a line before STARTFONT");
+    h_answers("STARTFONT 2.1\nSTARTFONT 2.1\n", bad, "STARTFONT twice");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nFONTBOUNDINGBOX 8 2 0 0\n", bad, "FONTBOUNDINGBOX twice");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0\n", bad, "three numbers");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX -8 2 0 0\nCHARS 1\nSTARTCHAR A\n", bad, "a negative width");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 -2 0 0\nCHARS 1\nSTARTCHAR A\n", bad, "a negative height");
+    h_answers("STARTFONT 2.1\nCHARS 1\n", bad, "CHARS before FONTBOUNDINGBOX");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 1\nCHARS 1\n", bad, "CHARS twice");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS x\n", bad, "CHARS without a number");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 0\nSTARTCHAR A\n", bad, "CHARS 0");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 65537\nSTARTCHAR A\n", bad, "CHARS 65537");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nSTARTCHAR A\n", bad, "STARTCHAR before CHARS");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 1\nENDFONT\n", bad, "ENDFONT before STARTCHAR");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 1\n", bad, "no STARTCHAR");
+    h_answers("STARTFONT 2.1\nSTARTPROPERTIES 1\nFOO 1\n", bad, "properties without an end");
+    h_answers("STARTFONT 2.1\nFONTBOUNDINGBOX 8 2 0 0\nCHARS 65536\nSTARTCHAR A\n", KASHI_BDF_OK, "and a good one");
+    var hdr[56]; var ctx[32];
+    assert_eq(kashi_bdf_parse_header(0, kn, &hdr, &ctx), KASHI_BDF_EINVAL, "null buf");
+    assert_eq(kashi_bdf_parse_header(kb, 0 - 1, &hdr, &ctx), KASHI_BDF_EINVAL, "negative len");
+    k_fill(&hdr, 56);
+    k_fill(&ctx, 32);
+    k_font(0, "FONTBOUNDINGBOX 9 3 -2 -1\n", 0, 0, 0, 0, 0);
+    assert_eq(kashi_bdf_parse_header(kb, kn, &hdr, &ctx), KASHI_BDF_OK, "a font");
+    assert_eq(load64(&hdr + BDF_PH_KIND), KASHI_BDF_KIND, "kind");
+    assert_eq(load64(&hdr + BDF_PH_WIDTH), 9, "width");
+    assert_eq(load64(&hdr + BDF_PH_HEIGHT), 3, "height");
+    assert_eq(load64(&hdr + BDF_PH_COUNT), 1, "count");
+    assert_eq(load64(&hdr + BDF_PH_CHARSIZE), 6, "charsize");
+    assert_eq(load8(kb + load64(&hdr + BDF_PH_DATAOFF)), 0x53, "dataoff");
+    assert_eq(load64(&hdr + BDF_PH_UNIOFF), 0, "no Unicode table");
+    assert_eq(load64(&ctx + BDF_CTX_W), 9, "ctx: width");
+    assert_eq(load64(&ctx + BDF_CTX_H), 3, "ctx: height");
+    assert_eq(load64(&ctx + BDF_CTX_X), 0 - 2, "ctx: x");
+    assert_eq(load64(&ctx + BDF_CTX_Y), 0 - 1, "ctx: y");
+    return 0;
+}
+
+fn t_null_args() {
+    test_group("the loaders' argument checks");
+    k_font(0, 0, 0, 0, 0, 0, 0);
+    assert_eq(kashi_load_bdf(0, kn), 0 - KASHI_EINVAL, "bdf: null buf");
+    assert_eq(kashi_load_bdf(kb, 0 - 1), 0 - KASHI_EINVAL, "bdf: negative len");
+    assert_eq(kashi_load_pcf(0, kn), 0 - KASHI_EINVAL, "pcf: null buf");
+    assert_eq(kashi_load_pcf(kb, 0 - 1), 0 - KASHI_EINVAL, "pcf: negative len");
     return 0;
 }
 
@@ -324,6 +489,11 @@ fn main() {
     t_bdf_comments();
     t_bdf_lost_lines();
     t_bdf_reserve();
+    t_cursor_codes();
+    t_cursor_next();
+    t_next_line();
+    t_header_codes();
+    t_null_args();
     # An exit code keeps 8 bits: 256 failures would read as success.
     var failed = assert_summary();
     if (failed > 255) { return 255; }

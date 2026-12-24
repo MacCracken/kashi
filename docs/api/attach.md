@@ -110,33 +110,60 @@ fn kashi_attach_unicode_text(font_id, buf, len);
 #   -> KASHI_OK or 0 - <KashiResult>
 ```
 
-Parses the [`psfgettable` convention](https://linux.die.net/man/8/psfgettable):
-one line per glyph, `0x<hex_idx>` then one or more `U+<hex_cp>`
-codepoints, optional `#` line comment.
+Parses the text tables of the [kbd tools](https://kbd-project.org/): what
+`psfgettable` prints and `psfaddtable` reads. One entry per line:
 
 ```
-# Comments start with `#`.
+# Comments start with `#`, on a line of their own or after an entry.
 0x0020   U+0020
-0x0041   U+0041 U+0391    # alternates: ASCII 'A' or Greek Alpha
-0xFFFD   U+FFFD U+FFFC    # multiple cps may share a glyph
+0x0041   U+0041 U+0391         # both codepoints draw glyph 0x41
+0x0042   U+0042 U+0042, U+0301 # U+0042, and the sequence <U+0042 U+0301>
+0x0061-0x007a   idem           # glyphs 0x61..0x7a draw U+0061..U+007A
+0x0080-0x008f   U+0410-U+041F  # glyph 0x80 draws U+0410, 0x81 U+0411, ...
 ```
+
+| Line | Maps | Since |
+|---|---|---|
+| `0x<index> U+<cp> U+<cp> ...` | each codepoint to the glyph | 0.7.2 |
+| `0x<index> ... U+<cp>, U+<cp> ...` | codepoints joined by commas: one sequence, for [`kashi_font_seq_glyph`](accessors.md) | 1.5.0 |
+| `0x<first>-0x<last> idem` | every glyph of the range to the codepoint with its own number | 1.5.0 |
+| `0x<first>-0x<last> U+<first>-U+<last>` | every glyph of the range to a codepoint, in order; both ranges have the same length | 1.5.0 |
 
 Rules:
 
-- Multiple codepoints on a line all map to the same glyph index.
-- Out-of-range glyph indices (≥ font's count) are silently
-  skipped (matches the binary path's `if (glyph < count)` guard).
+- Glyph indices are hex with a `0x` or `0X` prefix, codepoints hex after
+  `U+`, each at most 12 digits. A line may list no codepoint at all
+  (`psfgettable` prints such lines); it maps nothing.
+- Several lines may name the same glyph, and lines may be in any order. Of a
+  codepoint or sequence listed more than once, the highest glyph wins.
+- A glyph index past the font's last glyph is skipped, not an error (the
+  binary path does the same). A range is cut at the last glyph.
+- Every codepoint is a Unicode scalar: at most U+10FFFF, no surrogate. That
+  holds for each codepoint of a range, so `0x0-0xffff idem` is malformed. Write
+  `0x0-0xd7ff idem` and `0xe000-0xffff idem`.
+- Blanks (spaces and tabs) are allowed at the start of a line, between items,
+  after a comma, after the `-` of a glyph range, and round the `-` of a
+  codepoint range. A blank before a comma, or before the `-` of a glyph range,
+  is malformed: the kbd tools stop reading the line there.
+- After a range there may only be a comment.
+- The ranges of one table may cover at most 262,144 glyphs in total, counted
+  after the cut at the last glyph. A line of 14 bytes can name 65,536 glyphs,
+  so without a limit a small table could ask for any amount of memory. At the
+  limit an attach keeps 4 MiB of map, and each further attach as much again.
 - Lines end in LF or CRLF (CRLF since 1.3.1; it used to fail the attach).
   One CR directly before the LF, or before the end of the text, belongs to
-  the line end. A CR anywhere else outside a comment is still malformed.
-- Several lines may name the same glyph.
-- **Not read**, though the kbd tools write or take them. A line that uses
-  one makes the whole attach `0 - KASHI_EFORMAT`, and the font keeps the
-  map it had:
-  - multi-codepoint sequences (`U+0041, U+0300`). For ligatures use the
-    binary path, whose tables carry them;
-  - glyph ranges (`0x21-0x7e idem`, `0x00-0x1f U+25e6`), which 35 of the
-    63 `.uni` files kbd ships use.
+  the line end. A CR anywhere else outside a comment is malformed.
+- **One malformed line makes the whole attach `0 - KASHI_EFORMAT`**, and the
+  font keeps the map it had. `psfaddtable` is looser in places: it takes
+  decimal and octal glyph numbers, and it ignores what it can't read at the
+  end of a line, a codepoint above U+FFFF included. It also glues a codepoint
+  that comes after a sequence of the same glyph onto that sequence; kashi maps
+  it on its own.
+
+kbd ships 63 `.uni` files. kashi and `psfaddtable` build the same map from 61
+of them. Both refuse `cybercafe.uni`, which gives a glyph range one single
+codepoint (`0x00-0x1f U+25e6`). `empty.uni` has no entry: `psfaddtable` writes
+an empty table, and kashi refuses it, as any table that maps nothing.
 
 ```cyrius
 var tab = "0x0041   U+0041 U+0391\n0x0042   U+0042\n";
@@ -163,20 +190,17 @@ kashi_attach_unicode_text_file(id, "/path/to/font.tab");
 | | Binary | Text |
 |---|---|---|
 | **Bytes per mapping** | 2 (PSF1) or 1–4 (PSF2 UTF-8) | ~10–20 (`0xHHHH<tab>U+HHHH\n`) |
-| **Ligature support** | Yes (via `0xFFFE` / `0xFE` separators) | No |
+| **Ligature support** | Yes (via `0xFFFE` / `0xFE` separators) | Yes, since 1.5.0 (`U+0041, U+0300`) |
 | **Source readability** | Opaque bytes | Plain text |
 | **Use when** | Round-tripping inline PSF tables; ligature-bearing fonts | Hand-written mappings; tooling output |
 
-If you have a table that `psfgettable` printed, use the text path, unless
-the font has ligatures: their lines hold comma-joined sequences, which it
-refuses. If you've extracted the raw Unicode-table portion from a
+If you have a table that `psfgettable` printed, use the text path. If you've extracted the raw Unicode-table portion from a
 PSF file (or are generating mappings programmatically and want
 maximum density), use the binary path.
 
 ## Stability
 
 - Function signatures and replace semantics are frozen.
-- The text format is the `psfgettable` convention; future cuts may
-  add its ranges and sequences, but existing text files will continue to
-  parse.
+- The text format is the one of kbd's `psfaddtable`. A text that attaches
+  today will keep attaching, to the same map.
 - `KASHI_TAB_FILE_CAP` (256 KiB) will only ever raise, not lower.

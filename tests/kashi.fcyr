@@ -29,19 +29,69 @@
 #   2-10     core     kashi_glyph_* against the stores, independent geometry
 #   11-14    unicode  kashi_cp437_from_unicode and the built-ins' face
 #   15-18    token    kashi_psf_uni_token against a reference decoder
-#   20-34    psf      mutated / truncated PSF fonts
+#   20-35    psf      mutated / truncated PSF fonts
 #   40-54    psfo     PSF round-trip oracle
 #   60-79    bdf      mutated / truncated BDF fonts
 #   80-96    bdfo     BDF round-trip oracle and rejection variants
+#   97       bdf      a stream gave another font than memory
+#   225-229  own      BDF glyphs with a box of their own, against the pixels
 #   100-110  pcf      mutated / truncated PCF fonts
 #   111-120  pcfo     PCF round-trip oracle
+#   121-122  pcf      a stream gave another font than memory
 #   160-166  tab      text-table attach on random text
 #   170-175  tabo     text-table attach oracle
+#   220-224  tabr     text-table range and sequence oracle
 #   180-191  unified  kashi_font_* over the full domain of every argument
 #   200-202  sortdos  a worst-case Unicode table loads in bounded time
 #   210-219  setup    canned seeds, stub fonts, model fonts
 
 include "src/lib.cyr"
+
+# --- Streams ---
+
+# A read function over the last placed input, in pieces of random size.
+var _fz_rd_at = 0;
+var _fz_rd_end = 0;
+fn _fz_read(ctx, dst, n) {
+    if (n > _fz_rd_end - _fz_rd_at) { n = _fz_rd_end - _fz_rd_at; }
+    if (n > 1) { n = 1 + rng_below(n); }
+    memcpy(dst, ctx + _fz_rd_at, n);
+    _fz_rd_at = _fz_rd_at + n;
+    return n;
+}
+
+# 1 if fonts a and b (or two negative codes) are the same.
+fn _fz_same(a, b) {
+    if (a < 0 || b < 0) {
+        if (a == b) { return 1; }
+        return 0;
+    }
+    var x = _kashi_rt_get(a);
+    var y = _kashi_rt_get(b);
+    var f = 0;
+    while (f < 32) {
+        if (load64(x + f) != load64(y + f)) { return 0; }
+        f = f + 8;
+    }
+    if (memeq(load64(x + _KASHI_RT_DATA), load64(y + _KASHI_RT_DATA), load64(x + 16) * load64(x + 24)) == 0) {
+        return 0;
+    }
+    if (load64(x + _KASHI_RT_UCOUNT) != load64(y + _KASHI_RT_UCOUNT)) { return 0; }
+    if (memeq(load64(x + _KASHI_RT_UMAP), load64(y + _KASHI_RT_UMAP), load64(x + _KASHI_RT_UCOUNT) * 16) == 0) {
+        return 0;
+    }
+    if (load64(x + _KASHI_RT_SEQCOUNT) != load64(y + _KASHI_RT_SEQCOUNT)) { return 0; }
+    if (kashi_font_origin_x(a) != kashi_font_origin_x(b)) { return 0; }
+    if (kashi_font_baseline(a) != kashi_font_baseline(b)) { return 0; }
+    if (kashi_font_ascent(a) != kashi_font_ascent(b)) { return 0; }
+    if (kashi_font_descent(a) != kashi_font_descent(b)) { return 0; }
+    var i = 0;
+    while (i < load64(x + 16)) {
+        if (kashi_rt_glyph_advance(a, i) != kashi_rt_glyph_advance(b, i)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
 
 # --- Random sources ---
 
@@ -1079,6 +1129,7 @@ fn _fz_psf_want(cp, tab) {
 #   28  attaching the font's own (mutated) table answered an unknown code
 #   29-33  the runtime contract broke after that attach
 #   34  fewer than one input in five loaded: the accept path went dark
+#   35  a stream gave another font than memory
 var _fz_psf_accepted = 0;
 
 fn fuzz_psf(rounds) {
@@ -1124,6 +1175,11 @@ fn fuzz_psf(rounds) {
         }
         if (rc != KASHI_OK) {
             if (id != 0 - rc) { return 21; }
+        }
+        if (r % 4 == 0) {
+            _fz_rd_at = 0;
+            _fz_rd_end = len;
+            if (_fz_same(id, kashi_load_psf_stream(&_fz_read, b)) == 0) { return 35; }
         }
         if (id >= KASHI_RT_FONT_BASE) {
             accepted = accepted + 1;
@@ -1716,6 +1772,12 @@ fn fuzz_bdf(rounds) {
             var c = _fz_rt_contract(id, 3);
             if (c != 0) { return 65 + c; }
         }
+        # A stream allocates its window, so not in every round.
+        if (r % 4 == 0) {
+            _fz_rd_at = 0;
+            _fz_rd_end = len;
+            if (_fz_same(id, kashi_load_bdf_stream(&_fz_read, b)) == 0) { return 97; }
+        }
         r = r + 1;
     }
     if (accepted * 20 < rounds) { return 79; }
@@ -2186,6 +2248,7 @@ fn fuzz_pcf(rounds) {
     var ctx[144];
     var dest[128];
     var accepted = 0;
+    var streamed = 0;
     var r = 0;
     while (r < rounds) {
         var pick = rng_below(4);
@@ -2255,9 +2318,21 @@ fn fuzz_pcf(rounds) {
             var c = _fz_rt_contract(id, 3);
             if (c != 0) { return 104 + c; }
         }
+        # A stream may refuse a font whose tables are out of order.
+        if (r % 4 == 0) {
+            _fz_rd_at = 0;
+            _fz_rd_end = len;
+            var sid = kashi_load_pcf_stream(&_fz_read, b);
+            if (sid >= 0) {
+                streamed = streamed + 1;
+                if (_fz_same(id, sid) == 0) { return 121; }
+            }
+            if (sid < 0) { if (sid != 0 - KASHI_EFORMAT) { return 121; } }
+        }
         r = r + 1;
     }
     if (accepted * 15 < rounds) { return 110; }
+    if (streamed * 80 < rounds) { return 122; }
     _fz_pcf_accepted = accepted;
     return 0;
 }
@@ -2332,6 +2407,119 @@ fn oracle_pcf(rounds) {
     return 0;
 }
 
+# --- BDF glyphs with a box of their own (codes 225-229) ---
+#
+# Each font is drawn pixel by pixel into the expected cells as its text is
+# written, so what BBX means is stated here a second time, without a shift.
+#   225  a font none of whose ink leaves the cell did not load, or one that
+#        loses ink did
+#   226  width, height, glyph count or stride differs
+#   227  a glyph's bytes differ
+#   228  an advance differs
+#   229  a stream gave another font
+var _fz_own_loaded = 0;
+
+fn oracle_own(rounds) {
+    var buf = alloc(65536);
+    var exp = alloc(8 * 128);
+    var adv: i64[8];
+    var n = 0;
+    while (n < rounds) {
+        var cw = 1 + rng_below(32); var ch = 1 + rng_below(32);
+        var cx = rng_below(40) - 20; var cy = rng_below(40) - 20;
+        var st = (cw + 7) / 8;
+        var count = 1 + rng_below(6);
+        var spill = rng_below(4);               # 0: boxes may leave the cell
+        var lost = 0;
+        memset(exp, 0, 8 * 128);
+        var p = _fz_str(buf, 0, "STARTFONT 2.1\nFONTBOUNDINGBOX ");
+        p = _fz_dec(buf, p, cw); p = _fz_str(buf, p, " "); p = _fz_dec(buf, p, ch);
+        p = _fz_str(buf, p, " "); p = _fz_dec(buf, p, cx); p = _fz_str(buf, p, " "); p = _fz_dec(buf, p, cy);
+        p = _fz_str(buf, p, "\nCHARS "); p = _fz_dec(buf, p, count); p = _fz_str(buf, p, "\n");
+        var g = 0;
+        while (g < count) {
+            var w = rng_below(cw + 1); var h = rng_below(ch + 1);
+            var x = cx + rng_below(cw - w + 1); var y = cy + rng_below(ch - h + 1);
+            if (spill == 0) {
+                w = rng_below(33); h = rng_below(33);
+                x = cx + rng_below(cw + 8) - 4; y = cy + rng_below(ch + 8) - 4;
+            }
+            var ink = 1 + rng_below(12);        # one pixel in so many
+            adv[g] = cw;
+            p = _fz_str(buf, p, "STARTCHAR g\nENCODING "); p = _fz_dec(buf, p, 65 + g); p = _fz_str(buf, p, "\n");
+            if (rng_below(2) == 0) {
+                adv[g] = rng_below(256);
+                p = _fz_str(buf, p, "DWIDTH "); p = _fz_dec(buf, p, adv[g]); p = _fz_str(buf, p, " 0\n");
+            }
+            p = _fz_str(buf, p, "BBX "); p = _fz_dec(buf, p, w); p = _fz_str(buf, p, " "); p = _fz_dec(buf, p, h);
+            p = _fz_str(buf, p, " "); p = _fz_dec(buf, p, x); p = _fz_str(buf, p, " "); p = _fz_dec(buf, p, y);
+            p = _fz_str(buf, p, "\nBITMAP\n");
+            var whole = 0;                      # the box is the cell: bytes as they are
+            if (w == cw && h == ch && x == cx && y == cy) { whole = 1; }
+            var j = 0;
+            if (w == 0) { j = h; }
+            while (j < h) {
+                var bytes = (w + 7) / 8;
+                var given = bytes;
+                if (whole == 0) { given = 1 + rng_below(bytes + 2); }
+                var k = 0;
+                while (k < given) {
+                    var v = 0;
+                    var b = 0;
+                    while (b < 8) {
+                        if (rng_below(ink) == 0) {
+                            v = v | (128 >> b);
+                            var col = x + k * 8 + b - cx;
+                            var row = cy + ch - (y + h) + j;
+                            if (k * 8 + b < w) {
+                                if (col < 0 || col >= cw || row < 0 || row >= ch) { lost = 1; }
+                                else {
+                                    var e = exp + g * 128 + row * st + col / 8;
+                                    store8(e, load8(e) | (128 >> (col % 8)));
+                                }
+                            }
+                            if (k * 8 + b >= w && whole == 1) {
+                                var f = exp + g * 128 + j * st + k;
+                                store8(f, load8(f) | (128 >> b));
+                            }
+                        }
+                        b = b + 1;
+                    }
+                    p = _fz_hexn(buf, p, v, 2, k & 1);
+                    k = k + 1;
+                }
+                p = _fz_str(buf, p, "\n");
+                j = j + 1;
+            }
+            p = _fz_str(buf, p, "ENDCHAR\n");
+            g = g + 1;
+        }
+        p = _fz_str(buf, p, "ENDFONT\n");
+        var at = _fz_place(buf, p);
+        var id = kashi_load_bdf(at, p);
+        if (lost == 1) { if (id != 0 - KASHI_EFORMAT) { return 225; } }
+        if (lost == 0) {
+            if (id < KASHI_RT_FONT_BASE) { return 225; }
+            _fz_own_loaded = _fz_own_loaded + 1;
+            if (_fz_rt_meta(id, cw, ch, count) != 0) { return 226; }
+            g = 0;
+            while (g < count) {
+                if (memeq(kashi_font_ptr(id, 65 + g), exp + g * 128, ch * st) == 0) { return 227; }
+                if (kashi_font_advance(id, 65 + g) != adv[g]) { return 228; }
+                g = g + 1;
+            }
+        }
+        if (n % 4 == 0) {
+            _fz_rd_at = 0;
+            _fz_rd_end = p;
+            if (_fz_same(id, kashi_load_bdf_stream(&_fz_read, at)) == 0) { return 229; }
+        }
+        n = n + 1;
+    }
+    if (_fz_own_loaded * 2 < rounds) { return 225; }
+    return 0;
+}
+
 # --- Text-tab fuzz (codes 160-166) ---
 #
 # kashi_attach_unicode_text takes untrusted text and must never crash: it
@@ -2348,6 +2536,9 @@ fn _fz_tab_template(buf) {
     p = _fz_str(buf, p, "0x21  U+0021 U+E001\n");
     p = _fz_str(buf, p, "0x41  U+0041 U+0391  # A and Alpha\n");
     p = _fz_str(buf, p, "0x42  U+0042\n");
+    p = _fz_str(buf, p, "0x43  U+0043, U+0301 U+0106\n");
+    p = _fz_str(buf, p, "0x50-0x5f idem\n");
+    p = _fz_str(buf, p, "0x80-0x8f U+0410-U+041F\n");
     return p;
 }
 
@@ -2594,6 +2785,208 @@ fn oracle_tab(id, count, rounds) {
             _tab_pident = 0;
         }
         _fz_tab_oracle_tables = _fz_tab_oracle_tables + 1;
+        n = n + 1;
+    }
+    return 0;
+}
+
+# --- Text-tab range and sequence oracle (codes 220-224) ---
+#
+# Random valid tables that mix every kind of line: single codepoints, glyph
+# ranges with `idem` or with codepoints, and comma-joined sequences, in
+# random glyph order, some past the end of the font. The model is one best
+# glyph per codepoint 0..0x3FF and per pool sequence. One table in four gets
+# one malformed line and must be refused, leaving the map as it was.
+#   220  a table with a malformed line attached
+#   221  a valid table was refused, or one that maps nothing attached
+#   222  a codepoint resolves to the wrong glyph
+#   223  a sequence resolves to the wrong glyph
+#   224  a refused table changed the map
+var _tabr_best[1024];
+var _tabr_prev[1024];
+var _tabr_seqcp[24];         # sequence k in slots k*3 .. k*3+2
+var _tabr_seqlen[8];
+var _tabr_seqbest[8];
+var _tabr_seqprev[8];
+var _fz_tabr_tables = 0;
+
+# Codepoint `cp`, or sequence `k`, is on a line for glyph `g`.
+fn _fz_tabr_hit(arr, i, g, count) {
+    if (g < count) {
+        if (g > _ld(arr, i)) { _st(arr, i, g); }
+    }
+    return 0;
+}
+
+# "0x<a>-0x<b>" with an optional blank after the '-'.
+fn _fz_tabr_span(buf, p, a, b) {
+    p = _fz_str(buf, p, "0x");
+    p = _fz_tab_hex(buf, p, a);
+    p = _fz_str(buf, p, "-");
+    p = _fz_tab_ws(buf, p, 0);
+    p = _fz_str(buf, p, "0X");
+    p = _fz_tab_hex(buf, p, b);
+    return _fz_tab_ws(buf, p, 1);
+}
+
+# A codepoint range, blanks round its '-'.
+fn _fz_tabr_cps(buf, p, a, b) {
+    p = _fz_str(buf, p, "U+");
+    p = _fz_tab_hex(buf, p, a);
+    p = _fz_tab_ws(buf, p, 0);
+    p = _fz_str(buf, p, "-");
+    p = _fz_tab_ws(buf, p, 0);
+    p = _fz_str(buf, p, "U+");
+    return _fz_tab_hex(buf, p, b);
+}
+
+# One malformed line.
+fn _fz_tabr_bad(buf, p) {
+    var k = rng_below(9);
+    var a = rng_below(200);
+    var n = 1 + rng_below(40);
+    if (k == 0) { return _fz_str(buf, _fz_tabr_span(buf, p, a + n, a), "idem"); }
+    if (k == 1) { return _fz_tabr_cps(buf, _fz_tabr_span(buf, p, a, a + n), 0x100, 0x101 + n); }
+    if (k == 2) { return _fz_tabr_cps(buf, _fz_tabr_span(buf, p, a, a + n), 0x100, 0xFF + n); }
+    if (k == 3) { return _fz_str(buf, _fz_tabr_span(buf, p, a, a + n), "U+41"); }
+    if (k == 4) { return _fz_str(buf, _fz_tabr_span(buf, p, a, a + n), "idem U+41"); }
+    if (k == 5) { return _fz_tabr_cps(buf, _fz_tabr_span(buf, p, a, a + n), 0xE000 - n, 0xE000); }
+    if (k == 6) { return _fz_str(buf, p, "0x1 U+41,"); }
+    if (k == 7) { return _fz_str(buf, p, "0x1 U+41, U+DC00"); }
+    return _fz_str(buf, p, "0x1 U+41 , U+42");
+}
+
+# Compare font `id` with the model in `best` / `seqbest`: 0, 222 or 223.
+fn _fz_tabr_check(id, best, seqbest) {
+    var cp = 0;
+    while (cp < 1024) {
+        var wp = 0;
+        if (_ld(best, cp) >= 0) { wp = kashi_rt_glyph_ptr(id, _ld(best, cp)); }
+        if (kashi_font_ptr(id, cp) != wp) { return 222; }
+        cp = cp + 1;
+    }
+    var k = 0;
+    while (k < 8) {
+        var want = _ld(seqbest, k);
+        if (kashi_font_seq_glyph(id, &_tabr_seqcp + k * 24, _ld(&_tabr_seqlen, k)) != want) { return 223; }
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn oracle_tab_ranges(id, count, rounds) {
+    var stage = alloc(8192);
+    # Eight distinct sequences: 2 or 3 codepoints, sharing prefixes.
+    var k = 0;
+    while (k < 8) {
+        _st(&_tabr_seqcp, k * 3, 0x41 + (k >> 2));
+        _st(&_tabr_seqcp, k * 3 + 1, 0x300 + ((k >> 1) & 1));
+        _st(&_tabr_seqcp, k * 3 + 2, 0x301);
+        _st(&_tabr_seqlen, k, 2 + (k & 1));
+        _st(&_tabr_seqprev, k, 0 - 1);
+        k = k + 1;
+    }
+    kashi_attach_unicode_text(id, "0x1 U+41\n", 9);
+    memset(&_tabr_prev, 0xFF, 8192);
+    _st(&_tabr_prev, 0x41, 1);
+    var n = 0;
+    while (n < rounds) {
+        memset(&_tabr_best, 0xFF, 8192);
+        memset(&_tabr_seqbest, 0xFF, 64);
+        var nlines = 1 + rng_below(12);
+        var dline = 0 - 1;
+        if (rng_below(4) == 0) { dline = rng_below(nlines); }
+        var p = 0;
+        var l = 0;
+        while (l < nlines) {
+            p = _fz_tab_ws(stage, p, 0);
+            var form = rng_below(4);
+            var g = rng_below(count + 20);
+            var len = 1 + rng_below(60);
+            if (l == dline) {
+                p = _fz_tabr_bad(stage, p);
+                form = 4;
+            }
+            if (form == 0) {
+                p = _fz_str(stage, _fz_tabr_span(stage, p, g, g + len - 1), "idem");
+            }
+            var cp = rng_below(1024 - 60);
+            if (form == 1) {
+                p = _fz_tabr_cps(stage, _fz_tabr_span(stage, p, g, g + len - 1), cp, cp + len - 1);
+            }
+            if (form == 0 || form == 1) {
+                if (form == 0) { cp = g; }
+                var i = 0;
+                while (i < len) {
+                    _fz_tabr_hit(&_tabr_best, cp + i, g + i, count);
+                    i = i + 1;
+                }
+            }
+            if (form == 2 || form == 3) {
+                p = _fz_str(stage, p, "0x");
+                p = _fz_tab_hex(stage, p, g);
+                var items = rng_below(5);
+                while (items > 0) {
+                    p = _fz_tab_ws(stage, p, 1);
+                    if (rng_below(2) == 0) {
+                        var one = rng_below(1024);
+                        p = _fz_str(stage, p, "U+");
+                        p = _fz_tab_hex(stage, p, one);
+                        _fz_tabr_hit(&_tabr_best, one, g, count);
+                    }
+                    else {
+                        var s = rng_below(8);
+                        var c = 0;
+                        while (c < _ld(&_tabr_seqlen, s)) {
+                            if (c > 0) {
+                                p = _fz_str(stage, p, ",");
+                                p = _fz_tab_ws(stage, p, 0);
+                            }
+                            p = _fz_str(stage, p, "U+");
+                            p = _fz_tab_hex(stage, p, _ld(&_tabr_seqcp, s * 3 + c));
+                            c = c + 1;
+                        }
+                        _fz_tabr_hit(&_tabr_seqbest, s, g, count);
+                    }
+                    items = items - 1;
+                }
+            }
+            if (form != 4) {
+                p = _fz_tab_ws(stage, p, 0);
+                if (rng_below(4) == 0) { p = _fz_str(stage, p, "# U+1, 0x1-0x2"); }
+            }
+            if (rng_below(4) == 0) { p = _fz_str(stage, p, "\r"); }
+            if (l + 1 < nlines || rng_below(2) == 0) { p = _fz_str(stage, p, "\n"); }
+            l = l + 1;
+        }
+        var some = 0;
+        var i2 = 0;
+        while (i2 < 1024) {
+            if (_ld(&_tabr_best, i2) >= 0) { some = 1; }
+            if (i2 < 8) {
+                if (_ld(&_tabr_seqbest, i2) >= 0) { some = 1; }
+            }
+            i2 = i2 + 1;
+        }
+        var b = _fz_place(stage, p);
+        var rc = kashi_attach_unicode_text(id, b, p);
+        var want = KASHI_OK;
+        if (some == 0) { want = 0 - KASHI_EFORMAT; }
+        if (dline >= 0) { want = 0 - KASHI_EFORMAT; }
+        if (rc != want) {
+            if (dline >= 0) { return 220; }
+            return 221;
+        }
+        if (rc == KASHI_OK) {
+            memcpy(&_tabr_prev, &_tabr_best, 8192);
+            memcpy(&_tabr_seqprev, &_tabr_seqbest, 64);
+        }
+        var bad = _fz_tabr_check(id, &_tabr_prev, &_tabr_seqprev);
+        if (bad != 0) {
+            if (rc != KASHI_OK) { return 224; }
+            return bad;
+        }
+        _fz_tabr_tables = _fz_tabr_tables + 1;
         n = n + 1;
     }
     return 0;
@@ -3044,10 +3437,12 @@ enum _FzRounds {
     _FZ_PSFO = 600;
     _FZ_BDF = 6000;
     _FZ_BDFO = 1000;
+    _FZ_OWN = 3000;
     _FZ_PCF = 5000;
     _FZ_PCFO = 1500;
     _FZ_TAB = 3000;
     _FZ_TABO = 1000;
+    _FZ_TABR = 2000;
     _FZ_UNIFIED = 500000;
 }
 
@@ -3105,6 +3500,9 @@ fn main() {
     rng_seed(0xA54FF53A5F1D36F1);
     rc = oracle_bdf(_FZ_BDFO);
     if (rc != 0) { return _fz_fail("bdfo", rc); }
+    rng_seed(0x428A2F98D728AE22);
+    rc = oracle_own(_FZ_OWN);
+    if (rc != 0) { return _fz_fail("own", rc); }
     rng_seed(0xA1B2C3D4E5F60718);
     rc = fuzz_pcf(_FZ_PCF);
     if (rc != 0) { return _fz_fail("pcf", rc); }
@@ -3125,6 +3523,11 @@ fn main() {
     rng_seed(0x9B05688C2B3E6C1F);
     rc = oracle_tab(tab_font, 300, _FZ_TABO);
     if (rc != 0) { return _fz_fail("tabo", rc); }
+    var tabr_font = kashi_register_font(8, 3, stub, 300);
+    if (tabr_font < KASHI_RT_FONT_BASE) { return _fz_fail("tabr", 214); }
+    rng_seed(0x5BE0CD19137E2179);
+    rc = oracle_tab_ranges(tabr_font, 300, _FZ_TABR);
+    if (rc != 0) { return _fz_fail("tabr", rc); }
 
     rc = fuzz_sortdos();
     if (rc != 0) { return _fz_fail("sortdos", rc); }
@@ -3144,8 +3547,10 @@ fn main() {
     _fz_stat("/", _FZ_PCF);
     _fz_stat("; oracle fonts psf ", _fz_psf_oracle_fonts);
     _fz_stat(" bdf ", _fz_bdf_oracle_fonts);
+    _fz_stat(" + ", _fz_own_loaded);
     _fz_stat(" pcf ", _fz_pcf_oracle_fonts);
     _fz_stat(", text tables ", _fz_tab_oracle_tables);
+    _fz_stat(" + ", _fz_tabr_tables);
     _fz_puts("\n");
     println("fuzz: ok");
     return 0;

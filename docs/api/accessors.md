@@ -115,6 +115,110 @@ while (bi < stride) {
 }
 ```
 
+## Laying out text
+
+Since 1.5.0 ([ADR 0014](../adr/0014-own-boxes-metrics-and-streams.md)). All
+glyphs of a font share one cell, but they need not fill it, and text need not
+step by its width. Six functions say where cells go. They take any font id:
+
+```cyrius
+fn kashi_font_origin_x(font_id);           # cell column the pen is on
+fn kashi_font_baseline(font_id);           # cell rows above the baseline
+fn kashi_font_ascent(font_id);             # the line, above the baseline
+fn kashi_font_descent(font_id);            #   and below it
+fn kashi_font_advance(font_id, cp);        # how far the pen moves for cp
+fn kashi_rt_glyph_advance(font_id, idx);   # the same by glyph index
+```
+
+```cyrius
+# One line of `n` codepoints, its baseline at base_y.
+fn draw_text(id, cps, n, pen_x, base_y) {
+    var i = 0;
+    while (i < n) {
+        var cp = load64(cps + i * 8);
+        draw_cell(id, cp, pen_x - kashi_font_origin_x(id), base_y - kashi_font_baseline(id));
+        pen_x = pen_x + kashi_font_advance(id, cp);
+        i = i + 1;
+    }
+    return pen_x;
+}
+# The next line: base_y + kashi_font_ascent(id) + kashi_font_descent(id).
+```
+
+`draw_cell` stands for your blit of `kashi_font_ptr(id, cp)`:
+
+- **Set the 1 bits and leave the background alone.** The cells of neighbouring
+  glyphs overlap in a proportional or italic font.
+- **Clip on all four sides**, on the first line too. A cell can start above the
+  line and left of the pen.
+- **Take the cell's size** from `kashi_font_width` / `_height` / `_stride` for a
+  built-in (`id < KASHI_RT_FONT_BASE`) and from `kashi_rt_font_width` /
+  `_height` / `_stride` for a runtime font. Each set answers 0 for the other's
+  ids.
+- **Choose what to draw for a codepoint without a glyph.** `kashi_font_ptr` is 0
+  then, and so is the advance: drawn as above, the character just disappears.
+
+| Font | origin_x | baseline | ascent, descent | advance |
+|---|---|---|---|---|
+| VGA 8×16, VGA 9×16 | 0 | 12 | 12, 4 | the width |
+| CGA 8×8 | 0 | 7 | 7, 1 | the width |
+| PSF, `kashi_register_font` | 0 | the height | the height, 0 | the width |
+| BDF | −X | H + Y | `FONT_ASCENT`, `FONT_DESCENT` | `DWIDTH` |
+| PCF | from the glyphs' boxes | from the boxes | `PCF_ACCELERATORS` | from `PCF_METRICS` |
+
+(`FONTBOUNDINGBOX W H X Y` is the BDF's.)
+
+- **A PSF does not say where its baseline is**, nor does a registered font.
+  They stand on the bottom edge of their cell, so next to another font on one
+  line they sit too high by the depth of their descenders. A later version may
+  find a better baseline for them; `ascent + descent` will stay the height.
+- **`origin_x` and `baseline` can be negative**: every glyph then starts right
+  of the pen, or lies below the baseline.
+- **Advances are 0..255.** 0 is a real answer (a combining mark), and also what
+  an unmapped codepoint, a bad index or an unknown font gives. Use
+  `kashi_font_ptr` to tell whether a codepoint has a glyph. Check for 0 before
+  you divide by an advance or loop until a line is full, a space's advance
+  included: 54 of the 1,869 fonts of ADR 0014 have no space.
+- **`ascent + descent` is at least 1** for a known font. The cell need not fit
+  that line. It starts above the line if `baseline > ascent` (626 of the 1,869)
+  and ends below it if `height - baseline > descent` (416).
+- **What a file does not say, or says beyond reason, is replaced**: an advance
+  that is missing or outside 0..255 by the width; an ascent and descent that
+  are missing, outside 0..255 or both 0 by the cell's own; a cell more than
+  255 pixels from the pen by one at the pen (origin 0, baseline = height).
+- **Attaching a table** changes which glyph a codepoint names, not the metrics.
+
+### Is this font a plain grid?
+
+A terminal that draws cells of width × height side by side needs a font whose
+text really is that. Ask once, after loading:
+
+```cyrius
+fn is_plain_grid(id) {
+    if (id >= 0 && id < KASHI_RT_FONT_BASE) { return 1; }    # the built-ins
+    if (kashi_rt_font_count(id) == 0) { return 0; }          # no such font
+    var w = kashi_rt_font_width(id);
+    if (kashi_font_origin_x(id) != 0) { return 0; }
+    if (kashi_font_ascent(id) + kashi_font_descent(id) != kashi_rt_font_height(id)) { return 0; }
+    var i = 0;
+    while (i < kashi_rt_font_count(id)) {
+        if (kashi_rt_glyph_advance(id, i) != w) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+```
+
+It is 1 for the built-ins and for every PSF and registered font. Of 2,098 real BDF and PCF fonts
+(ADR 0014), 1,013 loaded in 1.4.0 and 989 of those are plain grids; of the 856
+that load since 1.5.0, 13 are.
+
+A terminal can still use a fixed-pitch font whose cells overlap. Step by
+`ascent + descent` and by the advance of glyph 0 if all advances are the same,
+or by the smallest advance that is not 0 if the font has narrow and wide
+glyphs, and draw the cell where the formula above puts it. (Don't step by the
+advance of 'M': some symbol fonts have none.)
+
 ## Raw glyph-index access (runtime fonts only)
 
 For tooling, enumeration, table-less fonts, or PCF-style "render
@@ -215,7 +319,7 @@ var bits = kashi_font_row(f, cp, row);
 Bounds-checked: setting a font_id outside `[0, kashi_font_total())`
 returns `0 - KASHI_EINVAL`.
 
-## Ligature lookup (PSF only)
+## Ligature lookup
 
 ### `kashi_font_seq_glyph(font_id, cps_ptr, len)`
 
@@ -234,8 +338,8 @@ list since 1.3.0 (a linear scan before, ~0.8 ms a call on a hostile
 font); a sequence listed twice resolves to its highest glyph.
 
 Returns `0 - 1` for any miss: no match, built-in id, font without
-a sequence table (BDF / PCF / raw-registered fonts, unless a binary
-table was attached with `kashi_attach_unicode_table`), null
+a sequence table (BDF / PCF / raw-registered fonts, unless a table with
+sequences was attached, [`attach.md`](attach.md)), null
 `cps_ptr`, or non-positive `len`.
 
 Added in 0.5.0 ([ADR 0005](../adr/0005-wide-glyph-and-ligatures.md)).
@@ -280,6 +384,7 @@ See [`docs/benchmarks.md`](../benchmarks.md). At a glance (x86_64,
   high-half codepoint (the 1.1.0 mapping).
 - `kashi_font_row` (runtime, no map): ~16 ns/call.
 - `kashi_font_row` (runtime, with codepoint map): ~25 ns/call.
+- `kashi_font_advance` (runtime, 256-entry map): ~31 ns/call (1.5.0).
 
 The runtime overhead is the registry lookup + codepoint resolve;
 amortize via the hot-path pattern in render loops.

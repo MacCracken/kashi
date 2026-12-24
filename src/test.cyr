@@ -1369,7 +1369,8 @@ fn test_bdf_load_errors() {
     var b = alloc(64);
     var p = _bdf_str(b, 0, "NOT BDF\n");
     assert_lt(kashi_load_bdf(b, p), 0, "bad header negative");
-    # BBX mismatch (different width per glyph).
+    # A BBX narrower than the cell (1.5.0: placed; until then refused, as the
+    # public glyph cursor still does).
     var b2 = alloc(512);
     var p2 = 0;
     p2 = _bdf_str(b2, p2, "STARTFONT 2.1\n");
@@ -1380,7 +1381,13 @@ fn test_bdf_load_errors() {
     p2 = _bdf_str(b2, p2, "BBX 4 8 0 0\n");
     p2 = _bdf_str(b2, p2, "BITMAP\n00\n00\n00\n00\n00\n00\n00\n00\nENDCHAR\n");
     p2 = _bdf_str(b2, p2, "ENDFONT\n");
-    assert_lt(kashi_load_bdf(b2, p2), 0, "bbx mismatch negative");
+    var id2 = kashi_load_bdf(b2, p2);
+    assert_gte(id2, KASHI_RT_FONT_BASE, "a glyph with its own BBX loads");
+    assert_eq(kashi_rt_font_width(id2), 8, "in the FONTBOUNDINGBOX cell");
+    var h2[56]; var c2[32]; var g2[24]; var d2[8];
+    assert_eq(kashi_bdf_parse_header(b2, p2, &h2, &c2), KASHI_BDF_OK, "its header parses");
+    assert_eq(kashi_bdf_next_glyph(b2, load64(&h2 + BDF_PH_DATAOFF), p2, &c2, &d2, 8, &g2), KASHI_BDF_EFORMAT,
+      "bbx mismatch: the glyph cursor refuses it");
     # Too many actual STARTCHARs vs declared CHARS.
     var b3 = alloc(1024);
     var p3 = 0;

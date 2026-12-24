@@ -48,6 +48,7 @@ fn t_first_runtime_id() {
     var q[16]; store64(&q, 0x42); store64(&q + 8, 0x43);
     assert_eq(kashi_font_seq_glyph(id, &q, 2), 0, "seq_glyph on the first id");
     assert_eq(kashi_font_seq_glyph(id, &q, 0), 0 - 1, "seq_glyph len 0");
+    assert_eq(kashi_font_advance(id, 0x41), 8, "font_advance on the first id");
     assert_eq(kashi_attach_unicode_text(id, "0x2 U+44\n", 9), KASHI_OK, "text attach on the first id");
     assert_eq(kashi_font_row(id, 0x44, 0), 2, "attached text map in use");
     store8(b, 0x44); store8(b + 1, 0xFF);

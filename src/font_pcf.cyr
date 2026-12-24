@@ -77,7 +77,7 @@ enum KashiPcfConst {
 # stores the type as a u32 with one bit set).
 enum KashiPcfType {
     PCF_TYPE_PROPERTIES = 0x01;       # ignored
-    PCF_TYPE_ACCELERATORS = 0x02;     # ignored
+    PCF_TYPE_ACCELERATORS = 0x02;     # optional: the loader's ascent and descent
     PCF_TYPE_METRICS = 0x04;          # REQUIRED
     PCF_TYPE_BITMAPS = 0x08;          # REQUIRED
     PCF_TYPE_INK_METRICS = 0x10;      # ignored
@@ -176,6 +176,19 @@ fn _kashi_pcf_pad_size(code) {
     return 0;
 }
 
+# The number of TOC entries of the PCF whose first 8 bytes are at `buf`:
+# 4-byte magic, 4-byte LE count. 0 if it isn't a PCF, or the count is out of
+# range. Internal.
+fn _kashi_pcf_tables(buf) {
+    if (load8(buf + 0) != KASHI_PCF_MAGIC0) { return 0; }
+    if (load8(buf + 1) != KASHI_PCF_MAGIC1) { return 0; }
+    if (load8(buf + 2) != KASHI_PCF_MAGIC2) { return 0; }
+    if (load8(buf + 3) != KASHI_PCF_MAGIC3) { return 0; }
+    var n = _kashi_pcf_load32(buf, 4, 0);
+    if (n > KASHI_PCF_MAX_TABLES) { return 0; }
+    return n;
+}
+
 # --- TOC walking ---
 
 # Scan the TOC for duplicate type values. Returns 1 if any type appears
@@ -230,7 +243,94 @@ fn _kashi_pcf_find_table(buf, len, table_count, wanted_type, out) {
 }
 
 # --- METRICS table parsing ---
-#
+
+# 1 if the `n` METRICS records at `recs`, `rec` bytes each, all say the same.
+# Equal fields are equal bytes (one table, one byte order), so the records
+# are compared raw: 5 bytes compressed, the first 10 of 12 otherwise (the last
+# field is `attributes`, which nothing reads). Internal.
+fn _kashi_pcf_alike(recs, rec, n) {
+    var alike = 1;
+    var i = 1;
+    if (rec == 5) {
+        while (i < n) {
+            var qc = recs + i * 5;
+            if (load32(qc) != load32(recs)) { alike = 0; }
+            if (load8(qc + 4) != load8(recs + 4)) { alike = 0; }
+            i = i + 1;
+        }
+        return alike;
+    }
+    while (i < n) {
+        var qu = recs + i * 12;
+        if (load64(qu) != load64(recs)) { alike = 0; }
+        if (load16(qu + 8) != load16(recs + 8)) { alike = 0; }
+        i = i + 1;
+    }
+    return alike;
+}
+
+# One METRICS record, unpacked: 5 i64 (40 bytes). Its box is LEFT..RIGHT
+# across, seen from the pen, and ASCENT rows above the baseline with DESCENT
+# below it. Internal.
+enum _KashiPcfMetric {
+    _PCF_M_LEFT = 0;
+    _PCF_M_RIGHT = 8;
+    _PCF_M_ADVANCE = 16;
+    _PCF_M_ASCENT = 24;
+    _PCF_M_DESCENT = 32;
+}
+
+# Unpack the record at `q` of a METRICS table with format `fmt`. Compressed
+# fields are byte value - 0x80, the others i16 in the table's byte order
+# (their sixth, `attributes`, is ignored). Internal.
+fn _kashi_pcf_metric(q, fmt, out) {
+    var i = 0;
+    if ((fmt & PCF_FMT_COMPRESSED) != 0) {
+        while (i < 5) {
+            store64(out + i * 8, load8(q + i) - 0x80);
+            i = i + 1;
+        }
+        return 0;
+    }
+    var be = (fmt & PCF_FMT_BYTE_ORDER) >> 2;
+    while (i < 5) {
+        store64(out + i * 8, _kashi_pcf_loadi16(q, i * 2, be));
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Check a METRICS table of `size` bytes (>= 8) from its first 8, at `q`, and
+# store {glyph count, bytes per record, offset of the first record} at `out`.
+# Every record then lies inside the table. Internal.
+fn _kashi_pcf_metrics_head(q, size, fmt, out) {
+    # The first 4 bytes of a table are its format word, always LE, and must
+    # match the TOC's.
+    if (_kashi_pcf_load32(q, 0, 0) != fmt) { return KASHI_PCF_EFORMAT; }
+    # 0.8.0 audit F5: reject unknown format bits (defense-in-depth per
+    # libXfont CVE-2008-0006 pattern — undefined bits in trusted format
+    # words are a malformed-file signal). `(fmt & VALID) != fmt` is true iff
+    # some bit in fmt lies outside the VALID mask.
+    if ((fmt & PCF_FMT_VALID_METRICS) != fmt) { return KASHI_PCF_EFORMAT; }
+    var be = (fmt & PCF_FMT_BYTE_ORDER) >> 2;
+    var count = 0;
+    var rec = 12;
+    var first = 8;
+    if ((fmt & PCF_FMT_COMPRESSED) != 0) {
+        count = _kashi_pcf_load16(q, 4, be);
+        rec = 5;
+        first = 6;
+    }
+    else { count = _kashi_pcf_load32(q, 4, be); }
+    if (count < 1) { return KASHI_PCF_EFORMAT; }
+    if (count > KASHI_PCF_MAX_COUNT) { return KASHI_PCF_EFORMAT; }
+    if (first + count * rec > size) { return KASHI_PCF_EFORMAT; }
+    store64(out + 0, count);
+    store64(out + 8, rec);
+    store64(out + 16, first);
+    return KASHI_PCF_OK;
+}
+
 # Verifies the metrics table contains `glyph_count` entries with uniform
 # metrics, and returns the resolved width/height. The table starts with
 # its format word (4 bytes, LE byte order per the PCF spec for table
@@ -245,104 +345,37 @@ fn _kashi_pcf_find_table(buf, len, table_count, wanted_type, out) {
 # Returns KASHI_PCF_OK / KASHI_PCF_EFORMAT.
 fn _kashi_pcf_parse_metrics(buf, len, m_off, m_size, m_fmt, glyph_count, out) {
     if (m_off < 0) { return KASHI_PCF_EFORMAT; }
-    if (m_size < 4) { return KASHI_PCF_EFORMAT; }
+    if (m_size < 8) { return KASHI_PCF_EFORMAT; }
     if (m_off + m_size > len) { return KASHI_PCF_EFORMAT; }
-    # First 4 bytes at the table are the format word; must match the
-    # TOC's format (LE byte order for format words themselves).
-    var on_disk_fmt = _kashi_pcf_load32(buf, m_off, 0);
-    if (on_disk_fmt != m_fmt) { return KASHI_PCF_EFORMAT; }
-    # 0.8.0 audit F5: reject unknown format bits (defense-in-depth per
-    # libXfont CVE-2008-0006 pattern — undefined bits in trusted format
-    # words are a malformed-file signal). `(m_fmt & VALID) != m_fmt`
-    # is true iff some bit in m_fmt lies outside the VALID mask.
-    if ((m_fmt & PCF_FMT_VALID_METRICS) != m_fmt) {
-        return KASHI_PCF_EFORMAT;
-    }
-
-    var be = (m_fmt & PCF_FMT_BYTE_ORDER) >> 2;   # 0 or 1
-    var compressed = (m_fmt & PCF_FMT_COMPRESSED) >> 8;
-    var p = m_off + 4;
-    var count = 0;
-    var per_glyph = 0;
-    if (compressed == 1) {
-        if (p + 2 > m_off + m_size) { return KASHI_PCF_EFORMAT; }
-        count = _kashi_pcf_load16(buf, p, be);
-        p = p + 2;
-        per_glyph = 5;
-    }
-    if (compressed == 0) {
-        if (p + 4 > m_off + m_size) { return KASHI_PCF_EFORMAT; }
-        count = _kashi_pcf_load32(buf, p, be);
-        p = p + 4;
-        per_glyph = 12;
-    }
+    var head[24];
+    if (_kashi_pcf_metrics_head(buf + m_off, m_size, m_fmt, &head) != KASHI_PCF_OK) { return KASHI_PCF_EFORMAT; }
+    var count = load64(&head + 0);
     if (count != glyph_count) { return KASHI_PCF_EFORMAT; }
-    if (count < 1) { return KASHI_PCF_EFORMAT; }
-    if (count > KASHI_PCF_MAX_COUNT) { return KASHI_PCF_EFORMAT; }
-    var data_end = p + count * per_glyph;
-    if (data_end > m_off + m_size) { return KASHI_PCF_EFORMAT; }
+    var p = m_off + load64(&head + 16);
 
-    # Read glyph 0 metrics as the reference.
-    var ref_left = 0;
-    var ref_right = 0;
-    var ref_width = 0;
-    var ref_asc = 0;
-    var ref_desc = 0;
-    if (compressed == 1) {
-        # Compressed fields: byte value - 0x80 = signed value.
-        # (0.8.0 audit F4: removed redundant loadi8 line — same result via
-        # the explicit `- 0x80` form, which is also what the per-glyph
-        # uniformity loop below uses.)
-        ref_left = load8(buf + p + 0) - 0x80;
-        ref_right = load8(buf + p + 1) - 0x80;
-        ref_width = load8(buf + p + 2) - 0x80;
-        ref_asc = load8(buf + p + 3) - 0x80;
-        ref_desc = load8(buf + p + 4) - 0x80;
-    }
-    if (compressed == 0) {
-        ref_left = _kashi_pcf_loadi16(buf, p + 0, be);
-        ref_right = _kashi_pcf_loadi16(buf, p + 2, be);
-        ref_width = _kashi_pcf_loadi16(buf, p + 4, be);
-        ref_asc = _kashi_pcf_loadi16(buf, p + 6, be);
-        ref_desc = _kashi_pcf_loadi16(buf, p + 8, be);
-        # field 10..11 is `attributes` — ignored.
-    }
-
-    var width = ref_right - ref_left;
-    var height = ref_asc + ref_desc;
+    # Glyph 0's metrics are the reference.
+    var ref[40];
+    _kashi_pcf_metric(buf + p, m_fmt, &ref);
+    var width = load64(&ref + _PCF_M_RIGHT) - load64(&ref + _PCF_M_LEFT);
+    var height = load64(&ref + _PCF_M_ASCENT) + load64(&ref + _PCF_M_DESCENT);
     if (width < 1) { return KASHI_PCF_EFORMAT; }
     if (width > KASHI_PCF_MAX_WIDTH) { return KASHI_PCF_EFORMAT; }
     if (height < 1) { return KASHI_PCF_EFORMAT; }
     if (height > KASHI_PCF_MAX_HEIGHT) { return KASHI_PCF_EFORMAT; }
 
-    # Strict uniformity: every other glyph must match the reference. Equal
-    # fields are equal bytes (one table, one byte order), so compare the
-    # records raw: 5 bytes compressed, the first 10 of 12 otherwise (the
-    # last field is `attributes` — ignored).
-    var rec0 = buf + p;
-    var bad = 0;
-    var i = 1;
-    if (compressed == 1) {
-        while (i < count) {
-            var qc = rec0 + i * 5;
-            if (load32(qc) != load32(rec0)) { bad = 1; }
-            if (load8(qc + 4) != load8(rec0 + 4)) { bad = 1; }
-            i = i + 1;
-        }
-    }
-    if (compressed == 0) {
-        while (i < count) {
-            var qu = rec0 + i * 12;
-            if (load64(qu) != load64(rec0)) { bad = 1; }
-            if (load16(qu + 8) != load16(rec0 + 8)) { bad = 1; }
-            i = i + 1;
-        }
-    }
-    if (bad != 0) { return KASHI_PCF_EFORMAT; }
+    # Strict uniformity: every other glyph must match the reference.
+    if (_kashi_pcf_alike(buf + p, load64(&head + 8), count) == 0) { return KASHI_PCF_EFORMAT; }
 
     store64(out + 0, width);
     store64(out + 8, height);
     return KASHI_PCF_OK;
+}
+
+# Bytes in one BITMAPS row of a glyph `w` pixels wide: the bits padded to
+# the table's glyph pad. Internal.
+fn _kashi_pcf_row_bytes(w, fmt) {
+    var pad = _kashi_pcf_pad_size(fmt & PCF_FMT_GLYPH_PAD_MASK);
+    return ((w + pad * 8 - 1) / (pad * 8)) * pad;
 }
 
 # --- BITMAPS table parsing ---
@@ -400,12 +433,7 @@ fn _kashi_pcf_parse_bitmaps(buf, len, b_off, b_size, b_fmt, glyph_count, ctx) {
 
     var width = load64(ctx + PCF_CTX_WIDTH);
     var our_stride = (width + 7) / 8;
-    # pcf_row_bytes = bytes per row in the source: width bits padded
-    # up to a glyph_pad-byte boundary.
-    var data_bits = width;
-    var pad_bits = glyph_pad * 8;
-    var pcf_row_bytes = ((data_bits + pad_bits - 1) / pad_bits) * glyph_pad;
-    store64(ctx + PCF_CTX_PCF_ROW_BYTES, pcf_row_bytes);
+    store64(ctx + PCF_CTX_PCF_ROW_BYTES, _kashi_pcf_row_bytes(width, b_fmt));
     store64(ctx + PCF_CTX_OUR_STRIDE, our_stride);
     return KASHI_PCF_OK;
 }
@@ -471,15 +499,9 @@ fn kashi_pcf_parse_header(buf, len, hdr, ctx) {
     z = 0;
     while (z < 144) { store8(ctx + z, 0); z = z + 1; }
 
-    # Header: 4-byte magic + 4-byte LE table_count.
     if (len < KASHI_PCF_HDR) { return KASHI_PCF_EFORMAT; }
-    if (load8(buf + 0) != KASHI_PCF_MAGIC0) { return KASHI_PCF_EFORMAT; }
-    if (load8(buf + 1) != KASHI_PCF_MAGIC1) { return KASHI_PCF_EFORMAT; }
-    if (load8(buf + 2) != KASHI_PCF_MAGIC2) { return KASHI_PCF_EFORMAT; }
-    if (load8(buf + 3) != KASHI_PCF_MAGIC3) { return KASHI_PCF_EFORMAT; }
-    var table_count = _kashi_pcf_load32(buf, 4, 0);
-    if (table_count < 1) { return KASHI_PCF_EFORMAT; }
-    if (table_count > KASHI_PCF_MAX_TABLES) { return KASHI_PCF_EFORMAT; }
+    var table_count = _kashi_pcf_tables(buf);
+    if (table_count == 0) { return KASHI_PCF_EFORMAT; }
     var toc_end = KASHI_PCF_HDR + table_count * KASHI_PCF_TOC_STRIDE;
     if (toc_end > len) { return KASHI_PCF_EFORMAT; }
     # 0.8.0 audit F8: reject TOCs with duplicate type entries.
@@ -589,23 +611,29 @@ fn kashi_pcf_decode_glyph(buf, ctx, glyph_idx, dest, dest_size) {
     if ((row_bytes & (scan_unit - 1)) != 0) { return KASHI_PCF_EINVAL; }
     if (dest_size < height * our_stride) { return KASHI_PCF_EINVAL; }
 
-    var be = load64(ctx + PCF_CTX_BMP_BE);
-    var bit_lsb = load64(ctx + PCF_CTX_BMP_BIT_LSB);
     var data_pos = load64(ctx + PCF_CTX_BMP_DATA);
-    var goff = _kashi_pcf_load32(buf, load64(ctx + PCF_CTX_BMP_OFFS) + glyph_idx * 4, be);
+    var goff = _kashi_pcf_load32(buf, load64(ctx + PCF_CTX_BMP_OFFS) + glyph_idx * 4, load64(ctx + PCF_CTX_BMP_BE));
     if (data_pos + goff + height * row_bytes > load64(ctx + PCF_CTX_BMP_END)) { return KASHI_PCF_EFORMAT; }
 
+    _kashi_pcf_rows(buf + data_pos + goff, ctx, row_bytes, our_stride, height, dest);
+    return KASHI_PCF_OK;
+}
+
+# Copy `rows` rows of `row_bytes` source bytes each from `src` to `dest` in
+# canonical form, the first `stride` bytes of every row. `ctx` gives the
+# byte order, bit order and scan unit. Internal.
+fn _kashi_pcf_rows(src, ctx, row_bytes, stride, rows, dest) {
+    var bit_lsb = load64(ctx + PCF_CTX_BMP_BIT_LSB);
     # Canonical byte k of a row sits at k with its place inside the scan unit
     # mirrored when the byte order differs from the bit order (libXfont's
     # Two/FourByteSwap). Units are powers of two, so the mirror is an XOR:
     # xm = scan_unit - 1, or 0 for no swap.
     var xm = 0;
-    if (be == bit_lsb) { xm = scan_unit - 1; }
-    var src = buf + data_pos + goff;
+    if (load64(ctx + PCF_CTX_BMP_BE) == bit_lsb) { xm = load64(ctx + PCF_CTX_BMP_SCAN) - 1; }
     var r = 0;
-    while (r < height) {
+    while (r < rows) {
         var k = 0;
-        while (k < our_stride) {
+        while (k < stride) {
             var b = load8(src + (k ^ xm));
             if (bit_lsb == 1) {
                 # Reverse the bits: swap halves, then pairs, then neighbours.
@@ -617,10 +645,10 @@ fn kashi_pcf_decode_glyph(buf, ctx, glyph_idx, dest, dest_size) {
             k = k + 1;
         }
         src = src + row_bytes;
-        dest = dest + our_stride;
+        dest = dest + stride;
         r = r + 1;
     }
-    return KASHI_PCF_OK;
+    return 0;
 }
 
 # --- Public: codepoint → glyph index ---
@@ -660,16 +688,128 @@ fn kashi_pcf_cp_to_idx(buf, ctx, cp) {
     return raw;
 }
 
-# --- Internal: whole-table walks for kashi_load_pcf ---
+# --- Internal: what kashi_load_pcf and kashi_load_pcf_stream are made of ---
 #
-# Both take the ctx of a parse that SUCCEEDED on this same `buf`; the loader
-# runs them before it allocates, so a font that cannot load costs no heap.
+# The public calls above take a uniform font in one buffer. These take a
+# table's bytes wherever the loader has them, and glyphs with metrics of
+# their own (1.5.0, ADR 0014).
+
+# Find the cell of the `n` METRICS records at `recs` (`rec` bytes apart): the
+# smallest box around every glyph's box that has an area. Stores LEFT, RIGHT,
+# ASCENT, DESCENT of it at `out` (_PCF_M_*; ADVANCE is not set). Returns 1, or
+# 0 if a side of a box is negative or over 32, if the cell is, or if no box
+# has an area.
+fn _kashi_pcf_cell(recs, fmt, rec, n, out) {
+    var m[40];
+    var left = 0;
+    var right = 0;
+    var asc = 0;
+    var desc = 0;
+    var some = 0;
+    var g = 0;
+    while (g < n) {
+        _kashi_pcf_metric(recs + g * rec, fmt, &m);
+        var l = load64(&m + _PCF_M_LEFT);
+        var r = load64(&m + _PCF_M_RIGHT);
+        var a = load64(&m + _PCF_M_ASCENT);
+        var d = load64(&m + _PCF_M_DESCENT);
+        if (r < l || r - l > KASHI_PCF_MAX_WIDTH) { return 0; }
+        if (a + d < 0 || a + d > KASHI_PCF_MAX_HEIGHT) { return 0; }
+        if (r > l && a + d > 0) {
+            if (some == 0) {
+                left = l;
+                right = r;
+                asc = a;
+                desc = d;
+                some = 1;
+            }
+            if (l < left) { left = l; }
+            if (r > right) { right = r; }
+            if (a > asc) { asc = a; }
+            if (d > desc) { desc = d; }
+        }
+        g = g + 1;
+    }
+    if (some == 0) { return 0; }
+    if (right - left > KASHI_PCF_MAX_WIDTH) { return 0; }
+    if (asc + desc > KASHI_PCF_MAX_HEIGHT) { return 0; }
+    store64(out + _PCF_M_LEFT, left);
+    store64(out + _PCF_M_RIGHT, right);
+    store64(out + _PCF_M_ASCENT, asc);
+    store64(out + _PCF_M_DESCENT, desc);
+    return 1;
+}
+
+# Bytes of BITMAPS data the glyph with metrics `m` has: 0 without an area.
+fn _kashi_pcf_glyph_bytes(m, bmp_fmt) {
+    var w = load64(m + _PCF_M_RIGHT) - load64(m + _PCF_M_LEFT);
+    if (w == 0) { return 0; }
+    return (load64(m + _PCF_M_ASCENT) + load64(m + _PCF_M_DESCENT)) * _kashi_pcf_row_bytes(w, bmp_fmt);
+}
+
+# 1 if the box of `m` has an area and lies in the cell `cell`, else 0.
+fn _kashi_pcf_inside(m, cell) {
+    var left = load64(m + _PCF_M_LEFT);
+    var right = load64(m + _PCF_M_RIGHT);
+    var asc = load64(m + _PCF_M_ASCENT);
+    var desc = load64(m + _PCF_M_DESCENT);
+    if (right <= left || asc + desc <= 0) { return 0; }
+    if (left < load64(cell + _PCF_M_LEFT) || right > load64(cell + _PCF_M_RIGHT)) { return 0; }
+    if (asc > load64(cell + _PCF_M_ASCENT) || desc > load64(cell + _PCF_M_DESCENT)) { return 0; }
+    return 1;
+}
+
+# Draw the glyph with metrics `m`, whose rows are at `src`, into the
+# `stride`-byte rows at `dest` of the cell `cell` (both _PCF_M_*). A glyph
+# whose box is the cell is copied bit for bit, what its rows hold right of
+# the width included. Any other has its padding dropped and goes where its
+# box is, in a cleared cell. The caller has made sure that the box fits
+# (_kashi_pcf_inside): this function doesn't check.
+fn _kashi_pcf_place(src, ctx, bmp_fmt, m, cell, stride, dest) {
+    var left = load64(m + _PCF_M_LEFT);
+    var asc = load64(m + _PCF_M_ASCENT);
+    var w = load64(m + _PCF_M_RIGHT) - left;
+    var h = asc + load64(m + _PCF_M_DESCENT);
+    var row_bytes = _kashi_pcf_row_bytes(w, bmp_fmt);
+    var dx = left - load64(cell + _PCF_M_LEFT);
+    var dy = load64(cell + _PCF_M_ASCENT) - asc;
+    if (dx == 0 && dy == 0) {
+        if (w == load64(cell + _PCF_M_RIGHT) - left) {
+            if (h == asc + load64(cell + _PCF_M_DESCENT)) {
+                return _kashi_pcf_rows(src, ctx, row_bytes, stride, h, dest);
+            }
+        }
+    }
+    var r = (load64(cell + _PCF_M_ASCENT) + load64(cell + _PCF_M_DESCENT)) * stride;
+    while (r > 0) {
+        r = r - 1;
+        store8(dest + r, 0);
+    }
+    var bytes = (w + 7) / 8;
+    var raw[8];
+    dest = dest + dy * stride;
+    while (r < h) {
+        _kashi_pcf_rows(src, ctx, row_bytes, bytes, 1, &raw);
+        # The row in 32 bits, its leftmost pixel in bit 31.
+        var v = 0;
+        var i = 0;
+        while (i < bytes) { v = v | (load8(&raw + i) << (24 - i * 8)); i = i + 1; }
+        v = ((v >> (32 - w)) << (32 - w)) >> dx;
+        i = 0;
+        while (i < stride) { store8(dest + i, (v >> (24 - i * 8)) & 0xFF); i = i + 1; }
+        src = src + row_bytes;
+        dest = dest + stride;
+        r = r + 1;
+    }
+    return 0;
+}
 
 # Visit every BDF_ENCODINGS cell in ascending codepoint order. Returns the
 # number that map a codepoint to a glyph, and stores the first `cap` of them
 # at `out` as {u64 codepoint, u64 glyph} pairs (cap 0: only count). The cap
 # holds even if `buf` changes between the counting and the storing walk (a
-# mapped file). Agrees with kashi_pcf_cp_to_idx cell for cell.
+# mapped file). Agrees with kashi_pcf_cp_to_idx cell for cell. `ctx` is that
+# of a parse that succeeded on this same `buf`.
 fn _kashi_pcf_enc_walk(buf, ctx, out, cap) {
     var be = load64(ctx + PCF_CTX_ENC_BE);
     var min_b2 = load64(ctx + PCF_CTX_MIN_B2);
@@ -702,17 +842,24 @@ fn _kashi_pcf_enc_walk(buf, ctx, out, cap) {
     return w;
 }
 
-# 1 if every glyph's rows lie inside the BITMAPS table, else 0: what
-# kashi_pcf_decode_glyph checks per glyph, for all of them at once.
-fn _kashi_pcf_glyphs_fit(buf, ctx) {
+# 1 if every glyph's rows lie inside the BITMAPS table, else 0. `offs` is the
+# table's offset array, `recs` the METRICS records; with `alike` 1 the first
+# stands for all.
+fn _kashi_pcf_glyphs_fit(offs, ctx, bmp_fmt, recs, fmt, rec, alike) {
     var n = load64(ctx + PCF_CTX_GLYPH_COUNT);
     var be = load64(ctx + PCF_CTX_BMP_BE);
-    var offs = load64(ctx + PCF_CTX_BMP_OFFS);
     var room = load64(ctx + PCF_CTX_BMP_END) - load64(ctx + PCF_CTX_BMP_DATA);
-    room = room - load64(ctx + PCF_CTX_HEIGHT) * load64(ctx + PCF_CTX_PCF_ROW_BYTES);
+    var m[40];
+    var size = 0;
     var g = 0;
     while (g < n) {
-        if (_kashi_pcf_load32(buf, offs + g * 4, be) > room) { return 0; }
+        if (g == 0 || alike == 0) {
+            _kashi_pcf_metric(recs + g * rec, fmt, &m);
+            size = _kashi_pcf_glyph_bytes(&m, bmp_fmt);
+        }
+        if (size > 0) {
+            if (_kashi_pcf_load32(offs, g * 4, be) + size > room) { return 0; }
+        }
         g = g + 1;
     }
     return 1;

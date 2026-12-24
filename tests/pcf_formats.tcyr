@@ -1096,17 +1096,36 @@ fn test_bdf_widths() {
     return 0;
 }
 
+# Walk a BDF with the public cursor: its first answer that is not OK, or OK
+# if it reaches the end.
+fn _pf_bdf_cursor(buf, len) {
+    var hdr[56]; var ctx[32]; var g[24]; var d[128];
+    var rc = kashi_bdf_parse_header(buf, len, &hdr, &ctx);
+    var at = load64(&hdr + BDF_PH_DATAOFF);
+    var kind = BG_KIND_OK;
+    while (rc == KASHI_BDF_OK && kind != BG_KIND_END) {
+        rc = kashi_bdf_next_glyph(buf, at, len, &ctx, &d, 128, &g);
+        kind = load64(&g + BG_KIND);
+        at = load64(&g + BG_NEXT);
+    }
+    return rc;
+}
+
 fn test_bdf_wide_rows_malformed() {
-    test_group("bdf wide rows of the wrong shape are rejected (audit 2026-10-30, K58 / B3)");
+    test_group("bdf wide rows of the wrong shape (audit 2026-10-30, K58 / B3)");
     _pf_w = 17;
     _pf_h = 6;
     _pf_seed = 17;
     var len = _pf_bdf_build(_pf_buf, 0, 0);
     assert_gte(kashi_load_bdf(_pf_buf, len), KASHI_RT_FONT_BASE, "bdf 17 px: the well-formed twin loads");
     len = _pf_bdf_build(_pf_buf, 1, 0);
-    assert_eq(kashi_load_bdf(_pf_buf, len), 0 - KASHI_EFORMAT, "bdf 17 px: a 2-byte row (stride 3) is EFORMAT");
+    # The public cursor refuses both; the loader takes them, as libXfont does
+    # (1.5.0, ADR 0014): what a row leaves out is blank, a surplus is dropped.
+    assert_eq(_pf_bdf_cursor(_pf_buf, len), KASHI_BDF_EFORMAT, "bdf 17 px: a 2-byte row (stride 3), cursor");
+    assert_gte(kashi_load_bdf(_pf_buf, len), KASHI_RT_FONT_BASE, "bdf 17 px: a 2-byte row, loader");
     len = _pf_bdf_build(_pf_buf, 2, 0);
-    assert_eq(kashi_load_bdf(_pf_buf, len), 0 - KASHI_EFORMAT, "bdf 17 px: a 4-byte row is EFORMAT");
+    assert_eq(_pf_bdf_cursor(_pf_buf, len), KASHI_BDF_EFORMAT, "bdf 17 px: a 4-byte row, cursor");
+    assert_gte(kashi_load_bdf(_pf_buf, len), KASHI_RT_FONT_BASE, "bdf 17 px: a 4-byte row, loader");
     # B3: a BITMAP runs exactly `height` rows to ENDCHAR. Until 1.3.0 a row
     # past the declared height was skipped as an unknown line.
     len = _pf_bdf_build(_pf_buf, 0, 1);

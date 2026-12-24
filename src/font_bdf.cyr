@@ -8,8 +8,18 @@
 #
 # BDF is X11's text source format for bitmap fonts (Terminus, Spleen,
 # Tamzen, Cozette, Unifont — all ship as BDF first). See ADR 0008 for
-# the 0.7.0 design rationale (strict BBX, ENCODING -1 skipped, 4 MiB
-# file cap, properties block walked past without parse).
+# the 0.7.0 design rationale (ENCODING -1 skipped, 4 MiB file cap) and
+# ADR 0014 for how the loader places glyphs that have their own BBX (1.5.0).
+#
+# The public calls below take uniform fonts only: every BBX must be the
+# FONTBOUNDINGBOX. kashi_load_bdf goes through the internal functions behind
+# them (_kashi_bdf_header, _kashi_bdf_glyph), which also place a smaller box
+# in the cell, and tell "malformed" from "the lines ran out", so that a
+# stream can go on where its window ended.
+#
+# Rule for every function here: it never looks past the end of the line it
+# is on. A stream shows the parser complete lines only, and the answer must
+# not depend on what follows them.
 #
 # This file is part of the stdlib-using library face. It must NEVER be
 # `include`d by the freestanding core (src/font_data.cyr); the dependency
@@ -52,6 +62,14 @@ enum KashiBdfRc {
     KASHI_BDF_OK = 0;
     KASHI_BDF_EINVAL = 1;     # null/negative arg
     KASHI_BDF_EFORMAT = 2;    # malformed / unsupported BDF
+}
+
+# What the internal functions answer besides: the lines ended before the
+# header or the glyph did, or (DRY) before another glyph began. The public
+# calls turn CUT into EFORMAT and DRY into BG_KIND_END. Internal.
+enum _KashiBdfMore {
+    _KASHI_BDF_CUT = 3;
+    _KASHI_BDF_DRY = 4;
 }
 
 # Constants. KIND=3 extends the PSF parsed-header kind namespace (PSF1=1,
@@ -224,6 +242,9 @@ enum _KashiBdfLine {
     _KASHI_BDF_L_ENDCHAR = 11;
     _KASHI_BDF_L_ENDFONT = 12;
     _KASHI_BDF_L_COMMENT = 13;
+    _KASHI_BDF_L_DWIDTH = 14;
+    _KASHI_BDF_L_ASCENT = 15;       # FONT_ASCENT, FONT_DESCENT: properties
+    _KASHI_BDF_L_DESCENT = 16;
 }
 
 # `tok` if buf[pos..] starts with the `n`-byte keyword `kw` followed by a
@@ -277,25 +298,16 @@ fn _kashi_bdf_line(buf, pos, end) {
         if (c == 0x4F) { return _kashi_bdf_kw(buf, pos, end, "COMMENT", 7, _KASHI_BDF_L_COMMENT); }
         return _KASHI_BDF_L_OTHER;
     }
-    if (c == 0x46) { return _kashi_bdf_kw(buf, pos, end, "FONTBOUNDINGBOX", 15, _KASHI_BDF_L_FONTBOUNDINGBOX); }
-    return _KASHI_BDF_L_OTHER;
-}
-
-# 1 if an ENDFONT line follows `pos` before any STARTCHAR, else 0. The
-# glyph cursor reports END both at ENDFONT and at the end of the buffer
-# (it serves partial buffers too); a loader asks this to tell a complete
-# font from a truncated one (1.3.0, audit 2026-10-30, B1). Internal.
-fn _kashi_bdf_has_endfont(buf, pos, end) {
-    var p = pos;
-    while (p < end) {
-        var ls = _kashi_bdf_ws(buf, p, end);
-        if (ls >= end) { return 0; }
-        var k = _kashi_bdf_line(buf, ls, end);
-        if (k == _KASHI_BDF_L_ENDFONT) { return 1; }
-        if (k == _KASHI_BDF_L_STARTCHAR) { return 0; }
-        p = _kashi_bdf_next_line(buf, ls, end);
+    if (c == 0x44) { return _kashi_bdf_kw(buf, pos, end, "DWIDTH", 6, _KASHI_BDF_L_DWIDTH); }
+    if (c == 0x46) {                # F, by the 6th
+        if (pos + 11 > end) { return _KASHI_BDF_L_OTHER; }
+        c = load8(buf + pos + 5);
+        if (c == 0x4F) { return _kashi_bdf_kw(buf, pos, end, "FONTBOUNDINGBOX", 15, _KASHI_BDF_L_FONTBOUNDINGBOX); }
+        if (c == 0x41) { return _kashi_bdf_kw(buf, pos, end, "FONT_ASCENT", 11, _KASHI_BDF_L_ASCENT); }
+        if (c == 0x44) { return _kashi_bdf_kw(buf, pos, end, "FONT_DESCENT", 12, _KASHI_BDF_L_DESCENT); }
+        return _KASHI_BDF_L_OTHER;
     }
-    return 0;
+    return _KASHI_BDF_L_OTHER;
 }
 
 # Read `n` integers of one line, starting at `pos`, into the i64 array
@@ -317,22 +329,40 @@ fn _kashi_bdf_ints(buf, pos, end, vals, n) {
 # Skip a STARTPROPERTIES..ENDPROPERTIES block starting at `pos` (the line
 # containing STARTPROPERTIES). Returns the offset of the first byte of the
 # line AFTER ENDPROPERTIES on success, or 0 - 1 (i.e., negative) on
-# malformed (no ENDPROPERTIES before buffer end). Internal.
-fn _kashi_bdf_skip_props(buf, pos, end) {
+# malformed (no ENDPROPERTIES before buffer end). On the way it stores the
+# FONT_ASCENT and FONT_DESCENT values at `vline` + 0 and + 8; a line that is
+# not one plain integer leaves the value alone. Internal.
+fn _kashi_bdf_skip_props(buf, pos, end, vline) {
     var p = _kashi_bdf_next_line(buf, pos, end);
+    var v[8];
     while (p < end) {
         var ls = _kashi_bdf_ws(buf, p, end);
         if (ls >= end) { return 0 - 1; }
-        if (_kashi_bdf_line(buf, ls, end) == _KASHI_BDF_L_ENDPROPERTIES) {
-            return _kashi_bdf_next_line(buf, ls, end);
-        }
+        var k = _kashi_bdf_line(buf, ls, end);
         p = _kashi_bdf_next_line(buf, ls, end);
+        if (k == _KASHI_BDF_L_ENDPROPERTIES) { return p; }
+        if (k == _KASHI_BDF_L_ASCENT) {
+            if (_kashi_bdf_ints(buf, ls + 11, end, &v, 1) == 1) { store64(vline + 0, load64(&v)); }
+        }
+        if (k == _KASHI_BDF_L_DESCENT) {
+            if (_kashi_bdf_ints(buf, ls + 12, end, &v, 1) == 1) { store64(vline + 8, load64(&v)); }
+        }
     }
     return 0 - 1;
 }
 
 # Validate header + locate first STARTCHAR. See API doc at file top.
 fn kashi_bdf_parse_header(buf, len, hdr, ctx) {
+    var vline[16];
+    var rc = _kashi_bdf_header(buf, len, hdr, ctx, &vline);
+    if (rc == _KASHI_BDF_CUT) { return KASHI_BDF_EFORMAT; }
+    return rc;
+}
+
+# The header parse behind it. Also answers _KASHI_BDF_CUT when the lines end
+# before the first STARTCHAR, and stores FONT_ASCENT and FONT_DESCENT in the
+# 16-byte `vline` (0 - 1 each if the font has none). Internal.
+fn _kashi_bdf_header(buf, len, hdr, ctx, vline) {
     if (buf == 0) { return KASHI_BDF_EINVAL; }
     if (hdr == 0) { return KASHI_BDF_EINVAL; }
     if (ctx == 0) { return KASHI_BDF_EINVAL; }
@@ -350,6 +380,8 @@ fn kashi_bdf_parse_header(buf, len, hdr, ctx) {
     store64(ctx + BDF_CTX_H, 0);
     store64(ctx + BDF_CTX_X, 0);
     store64(ctx + BDF_CTX_Y, 0);
+    store64(vline + 0, 0 - 1);
+    store64(vline + 8, 0 - 1);
 
     var saw_startfont = 0;
     var saw_chars = 0;
@@ -363,7 +395,7 @@ fn kashi_bdf_parse_header(buf, len, hdr, ctx) {
     # Walk lines until the first STARTCHAR.
     while (dataoff < 0) {
         var ls = _kashi_bdf_ws(buf, p, len);
-        if (ls >= len) { return KASHI_BDF_EFORMAT; }
+        if (ls >= len) { return _KASHI_BDF_CUT; }
         var k = _kashi_bdf_line(buf, ls, len);
         p = _kashi_bdf_next_line(buf, ls, len);
         # The first non-blank line must be STARTFONT. A header keyword that
@@ -386,8 +418,8 @@ fn kashi_bdf_parse_header(buf, len, hdr, ctx) {
             if (height > KASHI_BDF_MAX_HEIGHT) { return KASHI_BDF_EFORMAT; }
         }
         if (k == _KASHI_BDF_L_STARTPROPERTIES) {
-            p = _kashi_bdf_skip_props(buf, ls, len);
-            if (p < 0) { return KASHI_BDF_EFORMAT; }
+            p = _kashi_bdf_skip_props(buf, ls, len, vline);
+            if (p < 0) { return _KASHI_BDF_CUT; }
         }
         if (k == _KASHI_BDF_L_CHARS) {
             if (width == 0) { return KASHI_BDF_EFORMAT; }
@@ -453,8 +485,112 @@ fn _kashi_bdf_decode_row(buf, pos, end, stride, dest) {
     return 0 - 1;
 }
 
+# Decode a row as libXfont does: any even number of hex digits, at least
+# two. Bytes the line does not give are 0, and bytes past `stride` are
+# dropped. Same return as _kashi_bdf_decode_row. Internal.
+fn _kashi_bdf_loose_row(buf, pos, end, stride, dest) {
+    var p = _kashi_bdf_ws(buf, pos, end);
+    var i = 0;
+    while (i < stride) { store8(dest + i, 0); i = i + 1; }
+    i = 0;
+    var h = 0;
+    while (h < 16) {
+        h = 16;
+        if (p < end) { h = _kashi_bdf_nyb(load8(buf + p)); }
+        if (h < 16) {
+            if (p + 1 >= end) { return 0 - 1; }
+            var l = _kashi_bdf_nyb(load8(buf + p + 1));
+            if (l > 15) { return 0 - 1; }
+            if (i < stride) { store8(dest + i, (h << 4) | l); }
+            i = i + 1;
+            p = p + 2;
+        }
+    }
+    if (i == 0) { return 0 - 1; }
+    p = _kashi_bdf_ws(buf, p, end);
+    if (_kashi_bdf_after_kw(buf, p, end) == 0) { return 0 - 1; }
+    return _kashi_bdf_next_line(buf, p, end);
+}
+
+# Read the rows of a glyph whose box (4 i64 at `box`: w, h, xoff, yoff) is
+# not simply the cell, and draw them where they belong in the cell at `dest`:
+# column xoff - X, first row (Y + H) - (yoff + h). Digits right of the box
+# are padding and are dropped. Blank pixels may lie outside the cell; an
+# inked one there makes the font malformed, because it could only be lost.
+# With `keep` 0 the rows are only read (a skipped glyph). Returns the offset
+# past the rows, 0 - 1 if malformed, or 0 - 2 if the lines ran out. Internal.
+fn _kashi_bdf_place(buf, pos, end, ctx, box, keep, dest) {
+    var w = load64(box + 0);
+    var h = load64(box + 8);
+    if (w < 0 || w > KASHI_BDF_MAX_WIDTH) { return 0 - 1; }
+    if (h < 0 || h > KASHI_BDF_MAX_HEIGHT) { return 0 - 1; }
+    var cw = load64(ctx + BDF_CTX_W);
+    var ch = load64(ctx + BDF_CTX_H);
+    var stride = (cw + 7) / 8;
+    var i = 0;
+    while (i < ch * stride) { store8(dest + i, 0); i = i + 1; }
+    # A box without an area has no rows.
+    if (w == 0 || h == 0) { return pos; }
+
+    var dx = load64(box + 16) - load64(ctx + BDF_CTX_X);
+    var y = load64(ctx + BDF_CTX_Y) + ch - load64(box + 24) - h;
+    var bytes = (w + 7) / 8;
+    var raw[8];
+    var r = 0;
+    while (r < h) {
+        if (pos >= end) { return 0 - 2; }
+        var next = _kashi_bdf_decode_row(buf, pos, end, bytes, &raw);
+        if (next < 0) { next = _kashi_bdf_loose_row(buf, pos, end, bytes, &raw); }
+        if (next < 0) { return 0 - 1; }
+        pos = next;
+        # The row in 32 bits, its leftmost pixel in bit 31.
+        var v = 0;
+        i = 0;
+        while (i < bytes) { v = v | (load8(&raw + i) << (24 - i * 8)); i = i + 1; }
+        v = (v >> (32 - w)) << (32 - w);
+        if (keep == 0) { v = 0; }
+        if (v != 0) {
+            if (y < 0 || y >= ch) { return 0 - 1; }
+            if (dx > 31 || dx < 0 - 31) { return 0 - 1; }
+            # Shift to the cell's columns, refusing what falls off either end.
+            if (dx < 0) {
+                if ((v >> (32 + dx)) != 0) { return 0 - 1; }
+                v = v << (0 - dx);
+            }
+            else {
+                if ((v & ((1 << dx) - 1)) != 0) { return 0 - 1; }
+                v = v >> dx;
+            }
+            if ((v & ((1 << (32 - cw)) - 1)) != 0) { return 0 - 1; }
+            i = 0;
+            while (i < stride) { store8(dest + y * stride + i, (v >> (24 - i * 8)) & 0xFF); i = i + 1; }
+        }
+        y = y + 1;
+        r = r + 1;
+    }
+    return pos;
+}
+
 # See API doc at file top.
 fn kashi_bdf_next_glyph(buf, pos, end, ctx, dest, dest_size, gout) {
+    var rc = _kashi_bdf_glyph(buf, pos, end, ctx, dest, dest_size, gout, 0);
+    # Out of buffer without a STARTCHAR or ENDFONT: that's OK (callers may
+    # pass partial buffers); `gout` says END, at `end`.
+    if (rc == _KASHI_BDF_DRY) { return KASHI_BDF_OK; }
+    if (rc == _KASHI_BDF_CUT) { rc = KASHI_BDF_EFORMAT; }
+    if (rc == KASHI_BDF_EFORMAT) { store64(gout + BG_NEXT, pos); }
+    return rc;
+}
+
+# The cursor behind it. `adv` 0 is the strict, public reading: every BBX is
+# the FONTBOUNDINGBOX and every row has exactly its digits. With an `adv`
+# (8 bytes) the glyph may have its own box, placed by _kashi_bdf_place, and
+# its rows may be long or short; its DWIDTH goes there, 0 - 1 if it has none.
+#
+# Besides the public results: _KASHI_BDF_DRY when the lines end before
+# another glyph begins (BG_NEXT = end) and _KASHI_BDF_CUT when they end inside
+# one (BG_NEXT = its STARTCHAR). Internal.
+fn _kashi_bdf_glyph(buf, pos, end, ctx, dest, dest_size, gout, adv) {
     if (buf == 0) { return KASHI_BDF_EINVAL; }
     if (ctx == 0) { return KASHI_BDF_EINVAL; }
     if (gout == 0) { return KASHI_BDF_EINVAL; }
@@ -487,10 +623,8 @@ fn kashi_bdf_next_glyph(buf, pos, end, ctx, dest, dest_size, gout) {
     while (found == 0) {
         var ls = _kashi_bdf_ws(buf, p, end);
         if (ls >= end) {
-            # Reached end without STARTCHAR or ENDFONT — that's OK (callers
-            # may pass partial buffers); report END at end.
             store64(gout + BG_NEXT, end);
-            return KASHI_BDF_OK;
+            return _KASHI_BDF_DRY;
         }
         var k = _kashi_bdf_line(buf, ls, end);
         p = _kashi_bdf_next_line(buf, ls, end);
@@ -498,8 +632,12 @@ fn kashi_bdf_next_glyph(buf, pos, end, ctx, dest, dest_size, gout) {
             store64(gout + BG_NEXT, p);
             return KASHI_BDF_OK;
         }
-        if (k == _KASHI_BDF_L_STARTCHAR) { found = 1; }
+        if (k == _KASHI_BDF_L_STARTCHAR) {
+            found = 1;
+            store64(gout + BG_NEXT, ls);
+        }
     }
+    if (adv != 0) { store64(adv, 0 - 1); }
 
     # Inside a STARTCHAR..ENDCHAR block. Need ENCODING, BBX, BITMAP rows,
     # ENDCHAR.
@@ -508,10 +646,12 @@ fn kashi_bdf_next_glyph(buf, pos, end, ctx, dest, dest_size, gout) {
     var saw_bbx = 0;
     var saw_bitmap = 0;
     var inblock = 1;
+    var own = 0;             # 1: the glyph's box is not the cell
+    var val[8];
     var box[32];
     while (inblock == 1) {
         var ls = _kashi_bdf_ws(buf, p, end);
-        if (ls >= end) { return KASHI_BDF_EFORMAT; }
+        if (ls >= end) { return _KASHI_BDF_CUT; }
         var k = _kashi_bdf_line(buf, ls, end);
         p = _kashi_bdf_next_line(buf, ls, end);
         if (k == _KASHI_BDF_L_ENDCHAR) { inblock = 0; }
@@ -535,29 +675,51 @@ fn kashi_bdf_next_glyph(buf, pos, end, ctx, dest, dest_size, gout) {
         if (k == _KASHI_BDF_L_ENCODING) {
             if (saw_encoding == 1) { return KASHI_BDF_EFORMAT; }
             saw_encoding = 1;
-            if (_kashi_bdf_ints(buf, ls + 8, end, &box, 1) == 0) { return KASHI_BDF_EFORMAT; }
-            cp = load64(&box);
+            if (_kashi_bdf_ints(buf, ls + 8, end, &val, 1) == 0) { return KASHI_BDF_EFORMAT; }
+            cp = load64(&val);
+        }
+        if (k == _KASHI_BDF_L_DWIDTH) {
+            if (adv != 0) {
+                if (_kashi_bdf_ints(buf, ls + 6, end, &val, 1) == 1) { store64(adv, load64(&val)); }
+            }
         }
         if (k == _KASHI_BDF_L_BBX) {
-            # Strict BBX policy (ADR 0008): all 4 fields match.
             if (saw_bbx == 1) { return KASHI_BDF_EFORMAT; }
             saw_bbx = 1;
             if (_kashi_bdf_ints(buf, ls + 3, end, &box, 4) == 0) { return KASHI_BDF_EFORMAT; }
-            if (load64(&box + 0) != fbb_w) { return KASHI_BDF_EFORMAT; }
-            if (load64(&box + 8) != fbb_h) { return KASHI_BDF_EFORMAT; }
-            if (load64(&box + 16) != fbb_x) { return KASHI_BDF_EFORMAT; }
-            if (load64(&box + 24) != fbb_y) { return KASHI_BDF_EFORMAT; }
+            if (load64(&box + 0) != fbb_w) { own = 1; }
+            if (load64(&box + 8) != fbb_h) { own = 1; }
+            if (load64(&box + 16) != fbb_x) { own = 1; }
+            if (load64(&box + 24) != fbb_y) { own = 1; }
+            # Strict BBX policy (ADR 0008): all 4 fields match.
+            if (own == 1) {
+                if (adv == 0) { return KASHI_BDF_EFORMAT; }
+            }
         }
         if (k == _KASHI_BDF_L_BITMAP) {
             if (saw_bbx == 0) { return KASHI_BDF_EFORMAT; }
             saw_bitmap = 1;
-            # A skipped glyph's rows are decoded too, to advance the cursor:
+            # A skipped glyph's rows are read too, to advance the cursor:
             # dest_size >= need was checked up front.
             var r = 0;
-            while (r < fbb_h) {
+            var first = p;
+            while (r < fbb_h && own == 0) {
+                if (p >= end) { return _KASHI_BDF_CUT; }
+                # A row of exactly its digits is copied bit for bit, what the
+                # last byte holds right of the width included.
                 p = _kashi_bdf_decode_row(buf, p, end, stride, dest + r * stride);
-                if (p < 0) { return KASHI_BDF_EFORMAT; }
+                if (p < 0) {
+                    if (adv == 0) { return KASHI_BDF_EFORMAT; }
+                    own = 1;         # a long or short row: read the glyph again
+                }
                 r = r + 1;
+            }
+            if (own == 1) {
+                var keep = saw_encoding;
+                if (cp < 0 || cp > 0x10FFFF) { keep = 0; }
+                p = _kashi_bdf_place(buf, first, end, ctx, &box, keep, dest);
+                if (p == 0 - 2) { return _KASHI_BDF_CUT; }
+                if (p < 0) { return KASHI_BDF_EFORMAT; }
             }
         }
     }

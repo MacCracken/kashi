@@ -6,7 +6,7 @@
 
 ## Return-value convention
 
-All seven loading functions follow the same convention:
+All ten loading functions follow the same convention:
 
 - **Success**: a `font_id` in the range `[KASHI_RT_FONT_BASE, …)`.
   `KASHI_RT_FONT_BASE` is `3` as of 0.9.0 (built-ins occupy 0, 1, 2).
@@ -31,7 +31,8 @@ if (id < 0) {
 Each `kashi_load_<fmt>` parses bytes already in memory; each
 `kashi_load_<fmt>_file` reads a whole file of at most its cap
 (see [Reading font files](#reading-font-files)) and delegates to its
-in-memory sibling.
+in-memory sibling. `kashi_load_<fmt>_stream` reads through a function you
+supply (1.5.0, [Loading from a stream](#loading-from-a-stream)).
 
 ### `kashi_load_psf(buf, len)` + `kashi_load_psf_file(path)`
 
@@ -75,11 +76,18 @@ fn kashi_load_bdf_file(path);      # -> font_id or 0 - <code>
 
 Loads a BDF (Bitmap Distribution Format) source font — X11's text
 format. Parses `STARTFONT` / `FONTBOUNDINGBOX` / `CHARS` / per-glyph
-`STARTCHAR..ENDCHAR` blocks. Strict-BBX policy: every glyph's `BBX`
-must match the font-wide `FONTBOUNDINGBOX`
-([ADR 0008](../adr/0008-bdf-import.md)). `ENCODING -1` glyphs are
-skipped.
+`STARTCHAR..ENDCHAR` blocks. `ENCODING -1` glyphs are skipped.
 
+- **Cell**: `FONTBOUNDINGBOX`. A glyph may have a smaller `BBX` of its own
+  (since 1.5.0, [ADR 0014](../adr/0014-own-boxes-metrics-and-streams.md)); it
+  is placed in the cell. An inked pixel outside the cell makes the font
+  `0 - KASHI_EFORMAT`; blank ones are dropped.
+- **Metrics** (1.5.0): `DWIDTH`, `FONT_ASCENT` and `FONT_DESCENT` are read for
+  the [layout functions](accessors.md#laying-out-text). A proportional font
+  loads, so a grid of cells is not right for every font that does: see
+  [Is this font a plain grid?](accessors.md#is-this-font-a-plain-grid).
+- **Rows** (1.5.0): any even number of hex digits, at least two. Bytes a row
+  leaves out are blank and surplus ones are dropped, as in libXfont.
 - **File-size cap**: `kashi_load_bdf_file` takes a regular file of at
   most **4 MiB** (`KASHI_BDF_FILE_CAP`). BDF is verbose text; this covers
   all console BDFs plus most display BDFs.
@@ -94,10 +102,11 @@ skipped.
   `ENDFONT` line inside a glyph, or an `ENDFONT` before the first glyph, is
   malformed. Such a file has lost lines, and used to load one codepoint
   with another glyph's bitmap.
-- **Memory**: the glyph store and map are sized from what the input can
-  hold, not from `CHARS` alone. Since 1.3.1 that counts the hex rows a glyph
-  must spell out, so the two together stay under half the input's size plus
-  one glyph.
+- **Memory**: a font keeps its glyphs (`height * stride` bytes each) and 16
+  bytes of map per glyph, plus one byte each if the advances differ. The
+  store is sized by `CHARS`, but never past what the input can hold. That is
+  one glyph per 48 bytes since 1.5.0, so a font of small glyphs in a large
+  cell, or one whose `CHARS` lies, can keep about three times its size.
 - **Width / height**: 1..32 each.
 - **Detailed walkthrough**: [`docs/guides/loading-bdf-fonts.md`](../guides/loading-bdf-fonts.md).
 
@@ -115,20 +124,38 @@ fn kashi_load_pcf_file(path);      # -> font_id or 0 - <code>
 Loads a PCF (Portable Compiled Format) bitmap font — X11's compiled
 binary, what `bdftopcf` produces. Validates the TOC, locates the
 three required tables (`PCF_METRICS`, `PCF_BITMAPS`,
-`PCF_BDF_ENCODINGS`), validates uniform metrics, canonicalizes glyph
+`PCF_BDF_ENCODINGS`), and canonicalizes glyph
 bitmaps to MSB-bit form with unpadded rows of `ceil(width / 8)` bytes,
 regardless of source endianness or bit order ([ADR 0009](../adr/0009-pcf-import.md)).
 
+- **Cell**: the smallest box around every glyph's own box (since 1.5.0,
+  [ADR 0014](../adr/0014-own-boxes-metrics-and-streams.md); until then all
+  glyphs had to have the same metrics). A glyph without an area is blank and
+  does not count. A font none of whose glyphs has an area is refused.
+- **Metrics** (1.5.0): advances come from `PCF_METRICS`; ascent and descent
+  from `PCF_ACCELERATORS`, if that table lies between the TOC and
+  `PCF_METRICS`, where `bdftopcf` puts it.
+- **Same picture as the BDF.** If a BDF and the PCF made from it both load, a
+  codepoint that both map has the same glyph and advance, and the line is the
+  same. Their cell size, glyph count and map can differ: a PCF keeps the glyphs
+  without a codepoint and has no codepoint above U+FFFF, and `bdftopcf` gives a
+  glyph with `ENCODING -1 n` the code `n`, where the BDF loader skips it. A PCF
+  can also load where its BDF is refused.
 - **File-size cap**: `kashi_load_pcf_file` takes a regular file of at
   most **4 MiB** (`KASHI_PCF_FILE_CAP`).
 - **Width / height**: 1..32 each.
+- **Codepoints**: kashi takes a font's encoding as Unicode. Many PCFs have
+  another one: of the 1,558 real PCFs that load in kashi's survey (ADR 0014), 728
+  are neither ISO 10646, ISO 8859-1 nor ASCII. Text comes out wrong with such
+  a font unless you attach a table ([`attach.md`](attach.md)).
 - **Required tables**: `PCF_METRICS`, `PCF_BITMAPS`,
-  `PCF_BDF_ENCODINGS`. Other table types are walked past without
-  parsing.
+  `PCF_BDF_ENCODINGS`. `PCF_ACCELERATORS` is used if it is there. Other table
+  types are walked past without parsing.
 - **Raw PCF only**: distributions usually install `.pcf.gz`; decompress it
   first (`gunzip`).
-- **Memory**: a font that cannot load is refused before anything is
-  allocated for it, and the map is sized to the cells that map a glyph
+- **Memory**: from a buffer, a font that cannot load is refused before anything
+  is allocated for it (a `_file` call has read the file by then, and keeps it).
+  The map is sized to the cells that map a glyph
   (1.3.1). Until then a font from U+0020 to U+FFFD kept a 1 MiB map, and a
   refused one could keep 8 MiB.
 - **Detailed walkthrough**: [`docs/guides/loading-pcf-fonts.md`](../guides/loading-pcf-fonts.md).
@@ -136,6 +163,62 @@ regardless of source endianness or bit order ([ADR 0009](../adr/0009-pcf-import.
 ```cyrius
 var id = kashi_load_pcf_file("/usr/share/fonts/X11/misc/ter-u14n.pcf");
 ```
+
+## Loading from a stream
+
+Since 1.5.0, for a font that is not in one buffer: a pipe, an archive member,
+or a file over the `*_file` caps.
+
+```cyrius
+fn kashi_load_psf_stream(read_fn, ctx);    # -> font_id or 0 - <code>
+fn kashi_load_bdf_stream(read_fn, ctx);
+fn kashi_load_pcf_stream(read_fn, ctx);
+
+# You supply:
+fn read_fn(ctx, dst, n);                   # -> bytes stored at dst
+```
+
+`read_fn` stores up to `n` bytes at `dst` and returns how many, `1..n`. It
+returns `0` at the end of the font and a negative number if it cannot read.
+`0 - 4` is `EINTR` and is asked again, without a limit, so don't use it for an
+error of your own. `ctx` is yours: kashi passes it through.
+
+`file_read` has that shape. GNU Unifont's BDF is 9.4 MB, over the 4 MiB of
+`kashi_load_bdf_file`:
+
+```cyrius
+var fd = file_open("/path/unifont.bdf", 0, 0);
+if (fd < 0) { return 1; }
+var id = kashi_load_bdf_stream(&file_read, fd);
+file_close(fd);
+if (id < 0) { return 1; }
+```
+
+- **Same answer as memory.** The same bytes give the same font through
+  `kashi_load_<fmt>` and through a stream, in pieces of any size, and a bad
+  font the same code. The exceptions are the next two points.
+- **`0 - KASHI_EINVAL`**: `read_fn` is 0, failed, or returned more than `n`,
+  whatever the bytes before that look like; or
+  the stream went past `KASHI_STREAM_CAP` (32 MiB; 256 KiB for a PSF, as for a
+  PSF file); or there was no memory for the window.
+- **`0 - KASHI_EFORMAT`** for two kinds of font that load from memory:
+  - a BDF with a glyph or line of more than 64 KiB, or a header that is longer
+    than that together with its first `STARTCHAR` line;
+  - a PCF whose tables or glyph rows are not in the order `bdftopcf` writes
+    them (`PCF_METRICS`, `PCF_BITMAPS`, `PCF_BDF_ENCODINGS`, glyphs ascending).
+    It loads only while nothing it still needs has left the 16 KiB window, as in
+    a small font.
+- **kashi reads ahead.** `read_fn` must return 0 at the end of the font, not go
+  on into whatever follows it. Where the stream stands after the call is not
+  specified.
+- **Memory**: a window of 16 KiB (64 KiB at most) and the font, not the file.
+  A BDF's store starts at 64 KiB and is copied to one eight times larger each
+  time it fills. The bump heap keeps the earlier ones. A PCF's metrics, offset
+  and encoding tables are copied and stay too, in blocks that grow the same
+  way (fourfold). A PSF is collected whole, in a buffer that doubles. A refused
+  load keeps what it used: up to about 82 KB for the first bytes, then up to
+  about 32 times what was read, and never more than about 14.4 MB (BDF), 11.2 MB
+  (PCF) or 7.9 MB (PSF).
 
 ## Raw-table registration
 
@@ -241,8 +324,9 @@ built the same way since 1.3.0 ([ADR 0012](../adr/0012-loader-hardening-maps-and
 
 ## Memory and the allocator
 
-Glyph stores, maps and the registry itself live on the stdlib's bump heap
-for the life of the process. Two allocator calls end that life early, and
+Glyph stores, maps, the registry itself and the bytes a `*_file` call has read
+live on the stdlib's bump heap for the life of the process, also when the load
+fails. Two allocator calls end that life early, and
 kashi cannot see either (audit 2026-12-23, L2):
 
 - **`alloc_reset()` ends every runtime font.** The registry still points at
@@ -266,6 +350,7 @@ kashi cannot see either (audit 2026-12-23, L2):
   in a future release would be a breaking change for any user near
   the limit, so they will only ever raise. Since 1.3.0 a file over its cap
   is refused, not truncated.
+- `KASHI_STREAM_CAP` may only rise as well.
 - The PSF file cap (256 KiB) has no exported name: it is the literal
   `262144` in `kashi_load_psf_file`. The attach calls' cap has the same
   value and is exported as `KASHI_TAB_FILE_CAP`.

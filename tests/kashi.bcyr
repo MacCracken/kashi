@@ -230,6 +230,64 @@ fn bench_mk_pcf(buf, count) {
     return e_off + e_size;
 }
 
+# --- Fonts with own boxes, and streams (1.5.0) ---
+
+# A proportional BDF of `count` glyphs in a 12 x 16 cell: glyph g has a box
+# 3..10 wide and 6..13 high, and an advance one more than its width.
+fn bench_mk_prop(buf, count) {
+    var pos = bench_str(buf, 0, "STARTFONT 2.1\nFONTBOUNDINGBOX 12 16 0 -3\nCHARS ");
+    pos = bench_dec(buf, pos, count);
+    pos = bench_str(buf, pos, "\n");
+    var g = 0;
+    while (g < count) {
+        var w = 3 + g % 8;
+        var h = 6 + g / 8 % 8;
+        pos = bench_str(buf, pos, "STARTCHAR g\nENCODING ");
+        pos = bench_dec(buf, pos, 0x20 + g);
+        pos = bench_str(buf, pos, "\nDWIDTH ");
+        pos = bench_dec(buf, pos, w + 1);
+        pos = bench_str(buf, pos, " 0\nBBX ");
+        pos = bench_dec(buf, pos, w);
+        pos = bench_str(buf, pos, " ");
+        pos = bench_dec(buf, pos, h);
+        pos = bench_str(buf, pos, " 1 0\nBITMAP\n");
+        var r = 0;
+        while (r < h) {
+            pos = bench_str(buf, pos, "A0");
+            if (w > 8) { pos = bench_str(buf, pos, "40"); }
+            pos = bench_str(buf, pos, "\n");
+            r = r + 1;
+        }
+        pos = bench_str(buf, pos, "ENDCHAR\n");
+        g = g + 1;
+    }
+    return bench_str(buf, pos, "ENDFONT\n");
+}
+
+# Give the bench_mk_pcf font at `buf` proportional metrics: glyph g is
+# 1..8 wide and 9..16 high, and advances by its width.
+fn bench_prop_pcf(buf, count) {
+    var g = 0;
+    while (g < count) {
+        var m = load32(buf + 20) + 6 + g * 5;
+        store8(buf + m + 1, 0x81 + g % 8);
+        store8(buf + m + 2, 0x81 + g % 8);
+        store8(buf + m + 3, 0x89 + g / 8 % 8);
+        g = g + 1;
+    }
+    return 0;
+}
+
+# A read function over a buffer: `ctx` is {pointer, bytes left}.
+fn bench_read(ctx, dst, n) {
+    var left = load64(ctx + 8);
+    if (n > left) { n = left; }
+    memcpy(dst, load64(ctx), n);
+    store64(ctx, load64(ctx) + n);
+    store64(ctx + 8, left - n);
+    return n;
+}
+
 # A PSF2 of `count` 8x16 glyphs, glyph g listed as U+0100 + g and as the
 # ligature {U+0100 + g, U+0300}. Returns the length.
 fn bench_mk_seqs(buf, count) {
@@ -549,6 +607,58 @@ fn main(): i64 {
     }
     bench_batch_stop(b18, 100);
     bench_report(b18);
+
+    # --- Fonts with own boxes, and streams (1.5.0) ---
+
+    var ob = alloc(65536);
+    var olen = bench_mk_prop(ob, 256);
+    var oid = kashi_load_bdf(ob, olen);
+    if (kashi_font_advance(oid, 0x21) != 5) { return 1; }
+    var b19 = bench_new("load_bdf_prop_256");
+    bench_batch_start(b19);
+    i = 0;
+    while (i < 200) {
+        sink = sink + kashi_load_bdf(ob, olen);
+        i = i + 1;
+    }
+    bench_batch_stop(b19, 200);
+    bench_report(b19);
+
+    # The load_bdf_256 font again, read through a window.
+    var rd[16];
+    var b20 = bench_new("load_bdf_stream_256");
+    bench_batch_start(b20);
+    i = 0;
+    while (i < 200) {
+        store64(&rd, bb);
+        store64(&rd + 8, blen);
+        sink = sink + kashi_load_bdf_stream(&bench_read, &rd);
+        i = i + 1;
+    }
+    bench_batch_stop(b20, 200);
+    bench_report(b20);
+
+    bench_prop_pcf(pb, 256);
+    if (kashi_font_advance(kashi_load_pcf(pb, plen), 1) != 2) { return 1; }
+    var b21 = bench_new("load_pcf_prop_256");
+    bench_batch_start(b21);
+    i = 0;
+    while (i < 500) {
+        sink = sink + kashi_load_pcf(pb, plen);
+        i = i + 1;
+    }
+    bench_batch_stop(b21, 500);
+    bench_report(b21);
+
+    var b22 = bench_new("font_advance_rt");
+    bench_batch_start(b22);
+    i = 0;
+    while (i < 1000000) {
+        sink = sink + kashi_font_advance(oid, 0x20 + (i & 255));
+        i = i + 1;
+    }
+    bench_batch_stop(b22, 1000000);
+    bench_report(b22);
 
     return 0;
 }

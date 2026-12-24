@@ -17,6 +17,12 @@ Most consumers should use the higher-level `kashi_load_*` API in
 [`loading.md`](loading.md). This page is for callers who need
 finer control.
 
+**The BDF and PCF calls take uniform fonts only**: every glyph's box must be
+the font's. They have no way to say where a smaller box was. The loaders place
+such glyphs since 1.5.0 ([ADR 0014](../adr/0014-own-boxes-metrics-and-streams.md)),
+so an `EFORMAT` here does not mean that `kashi_load_bdf` or `kashi_load_pcf`
+refuses the font. Use those to validate a font you want to load.
+
 ## Shared struct shapes
 
 ### Parsed-header struct (56 bytes)

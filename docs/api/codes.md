@@ -1,11 +1,11 @@
 # Result codes + constants reference
 
-> **Frozen as of 0.9.0**; extended in 1.1.0 (`KashiExtRange`). Numeric
+> **Frozen as of 0.9.0**; extended in 1.1.0 (`KashiExtRange`) and 1.5.0 (`KashiStreamCap`). Numeric
 > values for every public enum in kashi, and for the internal `_KashiRtRec`.
 > Values won't change in a future cut, with these exceptions, so use the
 > names and not the numbers: `KASHI_EXT_LAST` / `KASHI_EXT_COUNT` rise when
 > an extension cell is added, `KASHI_RT_FONT_BASE` rises if a built-in font
-> is added, and the `*_FILE_CAP` limits may be raised. New members may be
+> is added, and the `*_CAP` limits may be raised. New members may be
 > added.
 
 ## Result codes
@@ -231,7 +231,7 @@ PCF table type bit-flags.
 | Constant | Value | Status |
 |---|---|---|
 | `PCF_TYPE_PROPERTIES` | `0x01` | Ignored. |
-| `PCF_TYPE_ACCELERATORS` | `0x02` | Ignored. |
+| `PCF_TYPE_ACCELERATORS` | `0x02` | Optional: `kashi_load_pcf*` reads the line's ascent and descent from it (1.5.0). `kashi_pcf_parse_header` ignores it. |
 | `PCF_TYPE_METRICS` | `0x04` | **Required**. |
 | `PCF_TYPE_BITMAPS` | `0x08` | **Required**. |
 | `PCF_TYPE_INK_METRICS` | `0x10` | Ignored. |
@@ -296,7 +296,7 @@ PCF context struct (144 bytes; caller allocates `var ctx[144]`).
 
 ### `_KashiRtRec` (`src/lib.cyr`)
 
-The runtime-font record byte offsets (88 bytes per font). **Internal
+The runtime-font record byte offsets (136 bytes per font; 88 until 1.5.0). **Internal
 layout** — these constants are exported for tooling but consumers
 should never write to the record directly; use the documented
 accessors instead. Documented here for completeness.
@@ -318,9 +318,16 @@ within 1.x: don't define globals of your own with those names.
 | `_KASHI_RT_SEQS` | `64` | Ptr to sequence records, 0 if none. |
 | `_KASHI_RT_SEQCOUNT` | `72` | Sequence count. |
 | `_KASHI_RT_SEQDATA` | `80` | Ptr to flat codepoint backing store. |
+| `_KASHI_RT_MET` | `88` | The layout metrics, 48 bytes (1.5.0). |
 
 ### `KashiTabCap` (`src/lib.cyr`)
 
 | Constant | Value | Meaning |
 |---|---|---|
 | `KASHI_TAB_FILE_CAP` | `262144` | `kashi_attach_unicode_*_file` read cap (256 KiB). |
+
+### `KashiStreamCap` (`src/lib.cyr`, 1.5.0)
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `KASHI_STREAM_CAP` | `33554432` | The most bytes `kashi_load_bdf_stream` and `kashi_load_pcf_stream` read (32 MiB). |

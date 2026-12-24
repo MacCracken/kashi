@@ -68,10 +68,21 @@ Security-relevant areas:
   sort bounded the number of comparisons and not their length; 1.3.1 bounds
   both, and a test fails if it regresses.
 - **Load memory** (1.3.0 B2, 1.3.1 B3 / F3 / F4) — the bump heap never gives
-  a block back, so what a file can make a load reserve is bounded by the
-  file's own size, not by the counts it declares: a BDF's store and map stay
-  under half its size, and a PCF that cannot load is refused before anything
-  is allocated for it.
+  a block back, so what a file can make a load from memory reserve is bounded
+  by the file's own size, not by the counts it declares. A BDF's store and map
+  stay under about three times its size (half until 1.5.0: since then a glyph
+  can be as short as 48 bytes and still fill a 128-byte cell). A PCF that
+  cannot load is refused before anything is allocated for it. A text table's
+  ranges can make up to 4 MiB of map out of a few lines, each time it is
+  attached.
+- **Stream loads** (1.5.0) — `kashi_load_*_stream` read at most 32 MiB through
+  the caller's function (256 KiB for a PSF), check every length it returns, and
+  hold a window of at most 64 KiB (a PSF is collected whole). The same loader
+  serves memory and streams. A stream's length is not known in advance, so its
+  room grows with what arrives, and a load keeps what it made room for even if
+  the font is refused: up to about 82 KB for the first bytes, then up to about
+  32 times what was read, and never more than about 14.4 MB (BDF), 11.2 MB (PCF)
+  or 7.9 MB (PSF).
 - **Font files** (1.3.0, L3 – L5, L14) — the `*_file` loaders take only a
   regular file of at most their cap. On Linux they open non-blocking and
   without acquiring a controlling terminal, then fstat the open
@@ -111,7 +122,7 @@ a security audit pass belongs before every release; kashi runs one as
 its P(-1) step at minor and v1.0 cuts (`CLAUDE.md`), and findings are
 recorded in `docs/audit/YYYY-MM-DD-audit.md`. (1.1.0 and 1.2.0 shipped
 without one; 1.3.0 made it up, 1.3.1 ran a second pass over 1.3.0's own code,
-and 1.4.0's covers what it added to the core.) The audit trail to date:
+and 1.4.0's and 1.5.0's cover what each of them added.) The audit trail to date:
 
 - **`docs/audit/2026-05-27-audit.md`** — 0.2.0 P(-1) on the
   freestanding-core accessor surface. Proved memory-safe for the
@@ -147,3 +158,9 @@ and 1.4.0's covers what it added to the core.) The audit trail to date:
   internal helper wrote a range of cells without checking it, and eight
   faults the tests could not see were closed. 86 wrong glyphs in the 8×8 font
   were corrected.
+- **`docs/audit/2026-12-23-audit-1.5.0.md`** — 1.5.0 P(-1) pass over the new
+  loader code: own glyph boxes, streams, text ranges. 59 reports, 35 confirmed,
+  and a second review of the fixes. None of the five faults was in a release.
+  The one that mattered: a PCF in a buffer that another
+  process changes during the load could be drawn outside its glyph store. Fixed,
+  with 395 new assertions for what the tests could not see.

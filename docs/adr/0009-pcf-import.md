@@ -2,6 +2,7 @@
 
 **Status**: Accepted
 **Date**: 2026-05-28
+**Amended by**: [ADR 0014](0014-own-boxes-metrics-and-streams.md) (1.5.0): `kashi_load_pcf` takes per-glyph metrics. The uniform-metrics rule below holds for `kashi_pcf_parse_header` only.
 **Refines / extends**: [ADR 0002](0002-runtime-font-registry.md) (uses the
 same runtime registry), [ADR 0003](0003-codepoint-addressing-runtime-fonts.md)
 (uses the same codepoint→glyph map shape), [ADR 0008](0008-bdf-import.md)

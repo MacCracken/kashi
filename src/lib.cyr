@@ -63,7 +63,8 @@ enum KashiRtBase {
     KASHI_RT_FONT_BASE = 3;
 }
 
-# Runtime font record: 88 bytes (grown in 0.5.0 for stride + sequences).
+# Runtime font record: 136 bytes (grown in 0.5.0 for stride + sequences, in
+# 1.5.0 for the metrics a font's text is laid out with).
 enum _KashiRtRec {
     _KASHI_RT_WIDTH = 0;
     _KASHI_RT_HEIGHT = 8;
@@ -76,6 +77,19 @@ enum _KashiRtRec {
     _KASHI_RT_SEQS = 64;       # ptr to {u64 cps_ptr, u64 length, u64 glyph} records, 0 if none
     _KASHI_RT_SEQCOUNT = 72;   # number of sequence records in _KASHI_RT_SEQS
     _KASHI_RT_SEQDATA = 80;    # ptr to flat codepoint stream backing _KASHI_RT_SEQS, 0 if none
+    _KASHI_RT_MET = 88;        # the 48-byte metrics block, _KashiMet
+}
+
+# How a font's glyphs sit on a line of text. A glyph's cell goes ORIGIN
+# columns left of the pen and BASELINE rows above the baseline; then the pen
+# moves by the glyph's advance. All in pixels. Internal.
+enum _KashiMet {
+    _KASHI_MET_ADVANCE = 0;    # every glyph's advance, or glyph 0's if ADVS is set
+    _KASHI_MET_ADVS = 8;       # ptr to one advance byte per glyph, 0 if all are alike
+    _KASHI_MET_ORIGIN = 16;    # the cell column the pen is on
+    _KASHI_MET_BASELINE = 24;  # cell rows above the baseline
+    _KASHI_MET_ASCENT = 32;    # the line: rows above the baseline, and below
+    _KASHI_MET_DESCENT = 40;
 }
 
 # Registry: a vec of record pointers, lazily created on first register.
@@ -106,14 +120,17 @@ fn _kashi_rt_set_maps(rec, maps) {
 # or a 40-byte {umap, ucount, seqs, seqcount, seqdata} block. The record is
 # complete before the push publishes it, so no lookup ever sees a font
 # without the map it was loaded with (1.3.0; until then the loaders
-# registered first and attached the map after). Returns the new font_id, or
-# `0 - KASHI_EINVAL` if an allocation failed. Internal.
-fn _kashi_rt_register(width, height, count, charsize, data, maps) {
+# registered first and attached the map after). `met` is 0 or a _KashiMet
+# block; 0 is a font that says nothing about its baseline (PSF, registered):
+# every glyph advances by the width and stands on the cell's bottom edge.
+# Returns the new font_id, or `0 - KASHI_EINVAL` if an allocation failed.
+# Internal.
+fn _kashi_rt_register(width, height, count, charsize, data, maps, met) {
     if (_kashi_rt_registry == 0) {
         _kashi_rt_registry = vec_new();
         if (_kashi_rt_registry == 0) { return 0 - KASHI_EINVAL; }
     }
-    var rec = alloc(88);
+    var rec = alloc(136);
     if (rec == 0) { return 0 - KASHI_EINVAL; }
     var stride = (width + 7) / 8;
     store64(rec + _KASHI_RT_WIDTH, width);
@@ -128,11 +145,71 @@ fn _kashi_rt_register(width, height, count, charsize, data, maps) {
     store64(rec + _KASHI_RT_SEQCOUNT, 0);
     store64(rec + _KASHI_RT_SEQDATA, 0);
     if (maps != 0) { _kashi_rt_set_maps(rec, maps); }
+    var m = rec + _KASHI_RT_MET;
+    store64(m + _KASHI_MET_ADVANCE, width);
+    store64(m + _KASHI_MET_ADVS, 0);
+    store64(m + _KASHI_MET_ORIGIN, 0);
+    store64(m + _KASHI_MET_BASELINE, height);
+    store64(m + _KASHI_MET_ASCENT, height);
+    store64(m + _KASHI_MET_DESCENT, 0);
+    if (met != 0) { memcpy(m, met, 48); }
     # vec_push_a, not vec_push: when the registry must grow and the doubled
     # array cannot be allocated, vec_push aborts the whole process; this
     # fails the registration instead (1.3.0, audit 2026-10-30 L6).
     if (vec_push_a(default_alloc(), _kashi_rt_registry, rec) < 0) { return 0 - KASHI_EINVAL; }
     return KASHI_RT_FONT_BASE + vec_len(_kashi_rt_registry) - 1;
+}
+
+# Start the metrics of a font whose cell is `height` rows and has its lower
+# left corner `x` columns right of the pen and `y` rows above the baseline
+# (a BDF's xoff, yoff). `vline` holds the ascent and descent the font states,
+# or 0 - 1 each. The numbers come from the file: a corner more than 255 away
+# is not believed, nor is a line whose parts are not 0..255 or both 0. The
+# line is then the cell, so ascent + descent is at least 1 for every font.
+# Internal.
+fn _kashi_met_init(met, x, y, height, vline) {
+    if (x > 255 || x < 0 - 255 || y > 255 || y < 0 - 255) {
+        x = 0;
+        y = 0;
+    }
+    var base = y + height;
+    var asc = load64(vline + 0);
+    var desc = load64(vline + 8);
+    if (asc < 0 || asc > 255 || desc < 0 || desc > 255 || asc + desc == 0) {
+        asc = base;
+        if (asc < 0) { asc = 0; }
+        if (asc > height) { asc = height; }
+        desc = height - asc;
+    }
+    store64(met + _KASHI_MET_ADVANCE, 0);
+    store64(met + _KASHI_MET_ADVS, 0);
+    store64(met + _KASHI_MET_ORIGIN, 0 - x);
+    store64(met + _KASHI_MET_BASELINE, base);
+    store64(met + _KASHI_MET_ASCENT, asc);
+    store64(met + _KASHI_MET_DESCENT, desc);
+    return 0;
+}
+
+# Record that glyph `i` advances the pen by `a`; `width` if `a` is not
+# 0..255. Glyphs come in order. The first that differs from glyph 0 makes the
+# per-glyph array, with room for `room`, so a fixed-pitch font has none.
+# Returns 1, or 0 if that allocation failed. Internal.
+fn _kashi_met_advance(met, i, a, width, room) {
+    if (a < 0 || a > 255) { a = width; }
+    if (i == 0) {
+        store64(met + _KASHI_MET_ADVANCE, a);
+        return 1;
+    }
+    var advs = load64(met + _KASHI_MET_ADVS);
+    if (advs == 0) {
+        if (a == load64(met + _KASHI_MET_ADVANCE)) { return 1; }
+        advs = alloc(room);
+        if (advs == 0) { return 0; }
+        memset(advs, load64(met + _KASHI_MET_ADVANCE), i);
+        store64(met + _KASHI_MET_ADVS, advs);
+    }
+    store8(advs + i, a);
+    return 1;
 }
 
 # The map of a font whose Unicode table maps no single codepoint (only
@@ -428,14 +505,35 @@ fn _kashi_walk_table(buf, len, kind, unioff, count, mb) {
     return 0;
 }
 
-# The same walk over a text table (docs/api/attach.md): one line per glyph,
-# "0x<index> U+<cp> [U+<cp> ...] [# comment]", blank and comment lines
-# skipped. Returns 0, or 0 - 3 on a syntax error. Internal.
+# The most glyphs the ranges of one text table may cover, added up over its
+# lines. A range line is 14 bytes and can name 65,536 glyphs, so without a
+# limit a 256 KiB table could ask for a billion pairs. This one is what a
+# binary table of KASHI_TAB_FILE_CAP bytes can hold at one byte per pair
+# (4 MiB of pairs). Internal.
+enum _KashiTabRange {
+    _KASHI_TAB_RANGE_MAX = 262144;
+}
+
+# The same walk over a text table; docs/api/attach.md has the grammar. One
+# entry per line, blank and comment lines skipped:
+#
+#   0x<index> [U+<cp> | U+<cp>, U+<cp> ...]...   single codepoints, sequences
+#   0x<first>-0x<last> idem                      each glyph's own number
+#   0x<first>-0x<last> U+<first>-U+<last>        the same length, in order
+#
+# Returns 0, or 0 - 3 on a syntax error. Internal.
 fn _kashi_walk_text(buf, len, count, mb) {
     var pairs = load64(mb + _KASHI_MB_PAIRS);
+    var seqs = load64(mb + _KASHI_MB_SEQS);
+    var cps = load64(mb + _KASHI_MB_CPS);
     var npairs = load64(mb + _KASHI_MB_NPAIRS);
+    var nseqs = load64(mb + _KASHI_MB_NSEQS);
+    var ncps = load64(mb + _KASHI_MB_NCPS);
     var num[16];
     var np = 0;
+    var ns = 0;
+    var nc = 0;
+    var covered = 0;         # glyphs the ranges have named so far
     var p = 0;
     while (p < len) {
         var next = _kashi_tab_eol(buf, p, len) + 1;
@@ -445,43 +543,78 @@ fn _kashi_walk_text(buf, len, count, mb) {
             if (load8(buf + le - 1) == 0x0D) { le = le - 1; }
         }
         var q = _kashi_tab_ws(buf, p, le);
+        if (_kashi_tab_at(buf, q, le, 0x23) == 1) { q = le; }
         if (q < le) {
-            if (load8(buf + q) == 0x23) { q = le; }
-        }
-        if (q < le) {
-            if (_kashi_tab_pfx2(buf, q, le, 0x30, 0x78) == 0) {
-                if (_kashi_tab_pfx2(buf, q, le, 0x30, 0x58) == 0) { return 0 - 3; }
-            }
-            if (_kashi_tab_hex(buf, q + 2, le, &num) == 0) { return 0 - 3; }
+            q = _kashi_tab_index(buf, q, le, &num);
+            if (q == 0) { return 0 - 3; }
             var glyph = load64(&num + 0);
-            q = _kashi_tab_ws(buf, load64(&num + 8), le);
+            if (_kashi_tab_at(buf, q, le, 0x2D) == 1) {
+                q = _kashi_tab_range(buf, q + 1, le, glyph, &num);
+                if (q == 0) { return 0 - 3; }
+                var rcp = load64(&num + 0);
+                var last = load64(&num + 8);
+                # Glyphs the font does not have are skipped, before the loop:
+                # a range may end at any 12-digit index.
+                if (last >= count) { last = count - 1; }
+                if (last >= glyph) { covered = covered + last - glyph + 1; }
+                if (covered > _KASHI_TAB_RANGE_MAX) { return 0 - 3; }
+                while (glyph <= last) {
+                    if (np < npairs) {
+                        store64(pairs + np * 16, rcp);
+                        store64(pairs + np * 16 + 8, glyph);
+                    }
+                    np = np + 1;
+                    rcp = rcp + 1;
+                    glyph = glyph + 1;
+                }
+                q = le;
+            }
+            q = _kashi_tab_ws(buf, q, le);
             while (q < le) {
                 if (load8(buf + q) == 0x23) { q = le; }
                 if (q < le) {
-                    if (_kashi_tab_pfx2(buf, q, le, 0x55, 0x2B) == 0) { return 0 - 3; }
-                    if (_kashi_tab_hex(buf, q + 2, le, &num) == 0) { return 0 - 3; }
+                    q = _kashi_tab_cp(buf, q, le, &num);
+                    if (q == 0) { return 0 - 3; }
                     var cp = load64(&num + 0);
-                    # A Unicode scalar: nothing past U+10FFFF, no surrogate
-                    # (audit 2026-10-30, L9).
-                    if (cp > 0x10FFFF) { return 0 - 3; }
-                    if (cp >= 0xD800) {
-                        if (cp <= 0xDFFF) { return 0 - 3; }
+                    var run = 0;     # codepoints in this sequence, after the nc closed ones
+                    while (_kashi_tab_at(buf, q, le, 0x2C) == 1) {
+                        if (run == 0) {
+                            if (nc < ncps) { store64(cps + nc * 8, cp); }
+                            run = 1;
+                        }
+                        q = _kashi_tab_cp(buf, _kashi_tab_ws(buf, q + 1, le), le, &num);
+                        if (q == 0) { return 0 - 3; }
+                        if (nc + run < ncps) { store64(cps + (nc + run) * 8, load64(&num + 0)); }
+                        run = run + 1;
                     }
                     # A line for a glyph the font does not have is skipped.
                     if (glyph < count) {
-                        if (np < npairs) {
-                            store64(pairs + np * 16, cp);
-                            store64(pairs + np * 16 + 8, glyph);
+                        if (run == 0) {
+                            if (np < npairs) {
+                                store64(pairs + np * 16, cp);
+                                store64(pairs + np * 16 + 8, glyph);
+                            }
+                            np = np + 1;
                         }
-                        np = np + 1;
+                        else {
+                            if (ns < nseqs) {
+                                store64(seqs + ns * 24, cps + nc * 8);
+                                store64(seqs + ns * 24 + 8, run);
+                                store64(seqs + ns * 24 + 16, glyph);
+                            }
+                            ns = ns + 1;
+                            nc = nc + run;
+                        }
                     }
-                    q = _kashi_tab_ws(buf, load64(&num + 8), le);
+                    q = _kashi_tab_ws(buf, q, le);
                 }
             }
         }
         p = next;
     }
     store64(mb + _KASHI_MB_NPAIRS, np);
+    store64(mb + _KASHI_MB_NSEQS, ns);
+    store64(mb + _KASHI_MB_NCPS, nc);
     return 0;
 }
 
@@ -597,7 +730,7 @@ fn kashi_register_font(width, height, glyph_data, glyph_count) {
     var owned = alloc(nbytes);
     if (owned == 0) { return 0 - KASHI_EINVAL; }
     memcpy(owned, glyph_data, nbytes);
-    return _kashi_rt_register(width, height, glyph_count, charsize, owned, 0);
+    return _kashi_rt_register(width, height, glyph_count, charsize, owned, 0, 0);
 }
 
 # --- File reading (1.3.0; ADR 0012) ---
@@ -696,6 +829,218 @@ fn _kashi_read_bounded(path, cap, nout) {
     return buf;
 }
 
+# --- Where a font's bytes come from (1.5.0; ADR 0014) ---
+#
+# The BDF and PCF loaders read through a source: a whole buffer, or a stream
+# behind a window that moves forward. What keeps the two answers the same:
+# a parser is shown complete lines (BDF) or whole records (PCF), it never
+# looks past them, and nothing optional is read from a place the stream may
+# have passed. Internal.
+enum _KashiSrc {
+    _KASHI_SRC_BUF = 0;      # the window: a whole buffer is its own
+    _KASHI_SRC_POS = 8;      # its first byte still needed
+    _KASHI_SRC_END = 16;     # bytes in it
+    _KASHI_SRC_CAP = 24;     # bytes it has room for
+    _KASHI_SRC_OFF = 32;     # where in the source it starts
+    _KASHI_SRC_FN = 40;      # the caller's read_fn, 0 for a buffer
+    _KASHI_SRC_CTX = 48;
+    _KASHI_SRC_LEFT = 56;    # bytes the stream may still give
+    _KASHI_SRC_DONE = 64;    # 1: no more bytes will come
+    _KASHI_SRC_ERR = 72;     # 1: because reading failed (KASHI_EINVAL)
+}
+
+# A stream's window: it starts at MIN bytes and doubles up to MAX for a BDF
+# header or glyph that does not fit. The largest of 362 real fonts are 2,245
+# and 710 bytes. Internal.
+enum _KashiSrcWindow {
+    _KASHI_SRC_WIN_MIN = 16384;
+    _KASHI_SRC_WIN_MAX = 65536;
+    _KASHI_SRC_PIECE = 4096;       # most bytes one _kashi_src_at may ask for
+}
+
+# The most bytes a stream load reads: 32 MiB. (Unifont's BDF is 9.4 MB.)
+enum KashiStreamCap {
+    KASHI_STREAM_CAP = 33554432;
+}
+
+# Make `s` (80 bytes) the source for the `len` bytes at `buf`. Internal.
+fn _kashi_src_buffer(s, buf, len) {
+    memset(s, 0, 80);
+    store64(s + _KASHI_SRC_BUF, buf);
+    store64(s + _KASHI_SRC_END, len);
+    store64(s + _KASHI_SRC_DONE, 1);
+    return 0;
+}
+
+# Make `s` the source for what read_fn(ctx, dst, n) gives, and fill the
+# first window. 0 if there is no read_fn or no memory, else 1. Internal.
+fn _kashi_src_stream(s, read_fn, ctx) {
+    memset(s, 0, 80);
+    if (read_fn == 0) { return 0; }
+    var buf = alloc(_KASHI_SRC_WIN_MIN);
+    if (buf == 0) { return 0; }
+    store64(s + _KASHI_SRC_BUF, buf);
+    store64(s + _KASHI_SRC_CAP, _KASHI_SRC_WIN_MIN);
+    store64(s + _KASHI_SRC_FN, read_fn);
+    store64(s + _KASHI_SRC_CTX, ctx);
+    # One byte past the cap tells a font of just that size from a longer one.
+    store64(s + _KASHI_SRC_LEFT, KASHI_STREAM_CAP + 1);
+    _kashi_src_fill(s);
+    return 1;
+}
+
+# Read until the window is full or the stream ends. An answer below 0 (other
+# than 0 - 4, EINTR: asked again), one above what was asked for, and a byte
+# past KASHI_STREAM_CAP end it as an error. Internal.
+fn _kashi_src_fill(s) {
+    var end = load64(s + _KASHI_SRC_END);
+    var cap = load64(s + _KASHI_SRC_CAP);
+    var left = load64(s + _KASHI_SRC_LEFT);
+    var done = load64(s + _KASHI_SRC_DONE);
+    while (end < cap && done == 0) {
+        var want = cap - end;
+        if (want > left) { want = left; }
+        var n = fncall3(load64(s + _KASHI_SRC_FN), load64(s + _KASHI_SRC_CTX), load64(s + _KASHI_SRC_BUF) + end, want);
+        if (n == 0) { done = 1; }
+        if (n > want || n < 0) {
+            if (n != 0 - 4) {
+                done = 1;
+                store64(s + _KASHI_SRC_ERR, 1);
+            }
+            n = 0;
+        }
+        end = end + n;
+        left = left - n;
+        if (left == 0) {
+            done = 1;
+            store64(s + _KASHI_SRC_ERR, 1);
+        }
+    }
+    store64(s + _KASHI_SRC_END, end);
+    store64(s + _KASHI_SRC_LEFT, left);
+    store64(s + _KASHI_SRC_DONE, done);
+    return 0;
+}
+
+# Drop what lies before POS and read on; a window that is full from its
+# first byte grows instead. Returns 1 if asking the parser again can help:
+# bytes came, or the stream ended and its last, unfinished line counts now.
+# 0 for a buffer, at the end, after an error, or when the window is as large
+# as it gets. Internal.
+fn _kashi_src_more(s) {
+    if (load64(s + _KASHI_SRC_DONE) == 1) { return 0; }
+    var buf = load64(s + _KASHI_SRC_BUF);
+    var pos = load64(s + _KASHI_SRC_POS);
+    var have = load64(s + _KASHI_SRC_END) - pos;
+    var cap = load64(s + _KASHI_SRC_CAP);
+    if (have == cap) {
+        if (cap >= _KASHI_SRC_WIN_MAX) { return 0; }
+        buf = _kashi_grown(buf, have, cap * 2);
+        if (buf == 0) {
+            store64(s + _KASHI_SRC_ERR, 1);
+            store64(s + _KASHI_SRC_DONE, 1);
+            return 0;
+        }
+        store64(s + _KASHI_SRC_BUF, buf);
+        store64(s + _KASHI_SRC_CAP, cap * 2);
+    }
+    else {
+        # Front to back, so that the two ranges may overlap.
+        var i = 0;
+        while (i + 8 <= have) {
+            store64(buf + i, load64(buf + pos + i));
+            i = i + 8;
+        }
+        while (i < have) {
+            store8(buf + i, load8(buf + pos + i));
+            i = i + 1;
+        }
+    }
+    store64(s + _KASHI_SRC_OFF, load64(s + _KASHI_SRC_OFF) + pos);
+    store64(s + _KASHI_SRC_POS, 0);
+    store64(s + _KASHI_SRC_END, have);
+    _kashi_src_fill(s);
+    if (load64(s + _KASHI_SRC_ERR) == 1) { return 0; }
+    return 1;
+}
+
+# The code a load that failed on `s` returns: a stream that could not be
+# read is EINVAL, as a file is; anything else is the font. Internal.
+fn _kashi_src_fail(s) {
+    if (load64(s + _KASHI_SRC_ERR) == 1) { return 0 - KASHI_EINVAL; }
+    return 0 - KASHI_EFORMAT;
+}
+
+# The end of the last complete line in the window; the window's own end once
+# nothing more will come. Internal.
+fn _kashi_src_lines(s) {
+    var end = load64(s + _KASHI_SRC_END);
+    if (load64(s + _KASHI_SRC_DONE) == 1) { return end; }
+    var buf = load64(s + _KASHI_SRC_BUF);
+    var pos = load64(s + _KASHI_SRC_POS);
+    while (end > pos) {
+        if (load8(buf + end - 1) == 0x0A) { return end; }
+        end = end - 1;
+    }
+    return end;
+}
+
+# The address of the `n` source bytes at offset `off`, good until the next
+# call. 0 if the source ends before them or a stream has dropped them. `n`
+# is at most _KASHI_SRC_PIECE for a stream. Internal.
+fn _kashi_src_at(s, off, n) {
+    var p = off - load64(s + _KASHI_SRC_OFF);
+    if (p < 0) { return 0; }
+    while (p + n > load64(s + _KASHI_SRC_END)) {
+        var pos = p;
+        if (pos > load64(s + _KASHI_SRC_END)) { pos = load64(s + _KASHI_SRC_END); }
+        store64(s + _KASHI_SRC_POS, pos);
+        if (_kashi_src_more(s) == 0) { return 0; }
+        p = off - load64(s + _KASHI_SRC_OFF);
+    }
+    return load64(s + _KASHI_SRC_BUF) + p;
+}
+
+# The same bytes for good: a stream's are copied to the heap, into a block
+# that grows as they come, because `n` is only what the font claims. Internal.
+fn _kashi_src_keep(s, off, n) {
+    if (load64(s + _KASHI_SRC_FN) == 0) { return _kashi_src_at(s, off, n); }
+    # Once the stream has ended, what is not in the window will not come.
+    if (load64(s + _KASHI_SRC_DONE) == 1) {
+        if (off - load64(s + _KASHI_SRC_OFF) + n > load64(s + _KASHI_SRC_END)) { return 0; }
+    }
+    var room = n;
+    if (room > _KASHI_SRC_WIN_MAX) { room = _KASHI_SRC_WIN_MAX; }
+    var out = alloc(room);
+    if (out == 0) { return 0; }
+    var i = 0;
+    while (i < n) {
+        # `room` is a multiple of the piece until it is `n`.
+        if (i == room) {
+            room = room * 4;
+            if (room > n) { room = n; }
+            out = _kashi_grown(out, i, room);
+            if (out == 0) { return 0; }
+        }
+        var k = n - i;
+        if (k > _KASHI_SRC_PIECE) { k = _KASHI_SRC_PIECE; }
+        var q = _kashi_src_at(s, off + i, k);
+        if (q == 0) { return 0; }
+        memcpy(out + i, q, k);
+        i = i + k;
+    }
+    return out;
+}
+
+# Copy the `used` bytes at `p` to a new block of `size`. 0 if there is no
+# memory. Internal.
+fn _kashi_grown(p, used, size) {
+    var q = alloc(size);
+    if (q == 0) { return 0; }
+    memcpy(q, p, used);
+    return q;
+}
+
 # Load a PSF1/PSF2 font from an in-memory buffer into a runtime font slot.
 # Validates via kashi_psf_parse, copies the glyph bytes into an owned store,
 # builds the font's Unicode maps if it carries a table, and registers the
@@ -728,7 +1073,7 @@ fn kashi_load_psf(buf, len) {
     var owned = alloc(nbytes);
     if (owned == 0) { return 0 - KASHI_EFORMAT; }
     memcpy(owned, buf + dataoff, nbytes);
-    return _kashi_rt_register(width, height, count, charsize, owned, mp);
+    return _kashi_rt_register(width, height, count, charsize, owned, mp, 0);
 }
 
 # Load a PSF font from a file path: a regular file of at most 256 KiB
@@ -742,6 +1087,70 @@ fn kashi_load_psf_file(path) {
     return kashi_load_psf(buf, load64(&res));
 }
 
+# --- Stream loads (1.5.0; ADR 0014) ---
+#
+# For a font that is not in one buffer: a pipe, an archive member, a file
+# past the *_file caps. `read_fn(ctx, dst, n)` stores up to `n` bytes at
+# `dst` and returns how many (1..n), 0 at the end of the font, or a negative
+# number if it can't read. 0 - 4 is EINTR and is asked again, without a
+# limit: don't use it for an error of your own. file_read is one:
+# kashi_load_bdf_stream(&file_read, fd). kashi reads ahead of what it needs,
+# so read_fn must answer 0 at the end of the font, and where `ctx` stands
+# after the load is not specified.
+#
+# The font is the one kashi_load_* makes of the same bytes. The results are
+# the same too, except: KASHI_EINVAL if read_fn is 0, fails, returns more
+# than `n`, or gives more than KASHI_STREAM_CAP bytes before kashi has the
+# font; KASHI_EFORMAT for a BDF with a glyph or line of more than 64 KiB, or a
+# header longer than that with its first STARTCHAR line; and KASHI_EFORMAT for
+# a PCF whose tables or glyphs come in another order than bdftopcf writes, if
+# one it still needs has left the 16 KiB window.
+#
+# A load, refused or not, keeps the memory it used: its window, and what it
+# read or made room for.
+
+# Load a PSF from a stream. A PSF is at most 256 KiB, as for
+# kashi_load_psf_file (a longer stream is KASHI_EINVAL), so its bytes are
+# simply collected.
+fn kashi_load_psf_stream(read_fn, ctx) {
+    var s[80];
+    if (_kashi_src_stream(&s, read_fn, ctx) == 0) { return 0 - KASHI_EINVAL; }
+    var buf = load64(&s + _KASHI_SRC_BUF);
+    var total = load64(&s + _KASHI_SRC_END);
+    var cap = load64(&s + _KASHI_SRC_CAP);
+    while (load64(&s + _KASHI_SRC_DONE) == 0) {
+        # One byte of room past the cap catches a font that goes on.
+        if (cap > 262144) { return 0 - KASHI_EINVAL; }
+        cap = cap * 2;
+        if (cap == 262144) { cap = 262145; }
+        buf = _kashi_grown(buf, total, cap);
+        if (buf == 0) { return 0 - KASHI_EINVAL; }
+        store64(&s + _KASHI_SRC_BUF, buf);
+        store64(&s + _KASHI_SRC_CAP, cap);
+        _kashi_src_fill(&s);
+        total = load64(&s + _KASHI_SRC_END);
+    }
+    if (load64(&s + _KASHI_SRC_ERR) == 1) { return 0 - KASHI_EINVAL; }
+    if (total > 262144) { return 0 - KASHI_EINVAL; }
+    return kashi_load_psf(buf, total);
+}
+
+# Load a BDF from a stream. It keeps a 16 KiB window (64 KiB at most) and
+# the font, not the file.
+fn kashi_load_bdf_stream(read_fn, ctx) {
+    var s[80];
+    if (_kashi_src_stream(&s, read_fn, ctx) == 0) { return 0 - KASHI_EINVAL; }
+    return _kashi_load_bdf_src(&s);
+}
+
+# Load a PCF from a stream. It keeps a 16 KiB window, the metrics, offset and
+# encoding tables, and the font.
+fn kashi_load_pcf_stream(read_fn, ctx) {
+    var s[80];
+    if (_kashi_src_stream(&s, read_fn, ctx) == 0) { return 0 - KASHI_EINVAL; }
+    return _kashi_load_pcf_src(&s);
+}
+
 # --- BDF import (0.7.0; ADR 0008) ---
 #
 # Load an X11 BDF (Bitmap Distribution Format) font from an in-memory
@@ -751,93 +1160,110 @@ fn kashi_load_psf_file(path) {
 # codepoint→glyph map. ENCODING -1 glyphs are skipped (ADR 0008).
 # Returns font_id (>= KASHI_RT_FONT_BASE) or `0 - <KashiResult>`.
 
-# Translate a BDF-parser result code into the public KashiResult code (the
-# caller negates it).
-fn _kashi_bdf_to_result(rc) {
-    if (rc == KASHI_BDF_OK) { return KASHI_OK; }
-    if (rc == KASHI_BDF_EINVAL) { return KASHI_EINVAL; }
-    return KASHI_EFORMAT;
-}
-
 fn kashi_load_bdf(buf, len) {
     if (buf == 0) { return 0 - KASHI_EINVAL; }
     if (len < 0) { return 0 - KASHI_EINVAL; }
+    var s[80];
+    _kashi_src_buffer(&s, buf, len);
+    return _kashi_load_bdf_src(&s);
+}
 
+# Load the BDF that source `s` gives: a whole buffer or a stream, with the
+# same answer for both. Internal.
+fn _kashi_load_bdf_src(s) {
     var hdr[56];
     var ctx[32];
-    var rc = kashi_bdf_parse_header(buf, len, &hdr, &ctx);
-    if (rc != KASHI_BDF_OK) { return 0 - _kashi_bdf_to_result(rc); }
+    var vline[16];
+    var end = _kashi_src_lines(s);
+    var rc = _kashi_bdf_header(load64(s + _KASHI_SRC_BUF), end, &hdr, &ctx, &vline);
+    while (rc == _KASHI_BDF_CUT) {
+        if (_kashi_src_more(s) == 0) { return _kashi_src_fail(s); }
+        end = _kashi_src_lines(s);
+        rc = _kashi_bdf_header(load64(s + _KASHI_SRC_BUF), end, &hdr, &ctx, &vline);
+    }
+    if (rc != KASHI_BDF_OK) { return _kashi_src_fail(s); }
 
     var width = load64(&hdr + BDF_PH_WIDTH);
     var height = load64(&hdr + BDF_PH_HEIGHT);
     var count = load64(&hdr + BDF_PH_COUNT);
     var charsize = load64(&hdr + BDF_PH_CHARSIZE);
     var dataoff = load64(&hdr + BDF_PH_DATAOFF);
+    var met[48];
+    _kashi_met_init(&met, load64(&ctx + BDF_CTX_X), load64(&ctx + BDF_CTX_Y), height, &vline);
+    store64(s + _KASHI_SRC_POS, dataoff);
 
-    # One pass: reserve a slot per declared glyph and decode each glyph into
-    # the next free one. 1.3.0 (audit 2026-10-30, B2) bounded that count by
-    # what the input can hold, and 1.3.1 counts all of a record. The shortest
-    # is "STARTCHAR\n" 10 + "ENCODING 0\n" 11 + "BBX 1 1 0 0\n" 12 +
-    # "BITMAP\n" 7 + "ENDCHAR\n" 8 = 48 bytes, plus `height` rows of
-    # 2 * stride hex digits and a newline. So the store and the map together
-    # stay under half the input's size, whatever CHARS says.
-    var fit = (len - dataoff) / (48 + height + 2 * charsize) + 1;
-    if (count > fit) { count = fit; }
-    var owned = alloc(count * charsize);
-    if (owned == 0) { return 0 - KASHI_EFORMAT; }
-    var umap = alloc(count * 16);
-    if (umap == 0) { return 0 - KASHI_EFORMAT; }
+    # One pass: decode each glyph into the next free slot. CHARS says how
+    # many slots, but not alone (1.3.0, audit 2026-10-30, B2). A buffer cannot
+    # hold more glyphs than it has room for: the shortest is "STARTCHAR\n" 10
+    # + "ENCODING 0\n" 11 + "BBX 0 0 0 0\n" 12 + "BITMAP\n" 7 + "ENDCHAR\n" 8
+    # = 48 bytes. A stream does not say how long it is, so it starts with
+    # 64 KiB of slots and gets eight times more when they are used up.
+    var room = 65536 / (charsize + 16);
+    if (load64(s + _KASHI_SRC_FN) == 0) { room = (end - dataoff) / 48 + 1; }
+    if (room > count) { room = count; }
+    var owned = alloc(room * charsize);
+    if (owned == 0) { return _kashi_src_fail(s); }
+    var umap = alloc(room * 16);
+    if (umap == 0) { return _kashi_src_fail(s); }
 
     # A skipped glyph is decoded into the next free slot too, and the next
     # kept glyph overwrites it. `scratch` takes over once every slot is used:
-    # for skipped glyphs, and for the one that shows CHARS was too low. 128
-    # bytes = max charsize (32 * 4) per ADR 0005.
+    # for skipped glyphs, for the one that makes a stream grow, and for the
+    # one that shows CHARS was too low. 128 bytes = max charsize (32 * 4) per
+    # ADR 0005.
     var scratch[128];
 
     var gout[24];
+    var adv[8];
     var maps[40];
-    var pos = dataoff;
     var w = 0;
-    var loop_done = 0;
-    var err = 0;
-    while (loop_done == 0) {
+    var kind = BG_KIND_SKIP;
+    while (kind != BG_KIND_END) {
         var slot = &scratch;
-        if (w < count) { slot = owned + w * charsize; }
-        var grc = kashi_bdf_next_glyph(buf, pos, len, &ctx, slot, charsize, &gout);
-        if (grc != KASHI_BDF_OK) { err = 1; loop_done = 1; }
-        if (loop_done == 0) {
-            var kind = load64(&gout + BG_KIND);
-            if (kind == BG_KIND_END) {
-                loop_done = 1;
-                # 1.3.0 (audit 2026-10-30, B1): the cursor also reports END
-                # at the end of the buffer; only an ENDFONT line ends a
-                # complete font. A truncated file used to load as a partial
-                # font and succeed.
-                if (_kashi_bdf_has_endfont(buf, pos, len) == 0) { err = 1; }
-            }
-            if (loop_done == 0) {
-                pos = load64(&gout + BG_NEXT);
-                if (kind == BG_KIND_OK) {
-                    if (w >= count) { err = 1; loop_done = 1; }
-                    if (loop_done == 0) {
-                        var cp = load64(&gout + BG_CP);
-                        store64(umap + w * 16 + 0, cp);
-                        store64(umap + w * 16 + 8, w);
-                        w = w + 1;
-                    }
+        if (w < room) { slot = owned + w * charsize; }
+        rc = _kashi_bdf_glyph(load64(s + _KASHI_SRC_BUF), load64(s + _KASHI_SRC_POS), end,
+            &ctx, slot, charsize, &gout, &adv);
+        kind = load64(&gout + BG_KIND);
+        store64(s + _KASHI_SRC_POS, load64(&gout + BG_NEXT));
+        if (rc >= _KASHI_BDF_CUT) {
+            # The lines ran out, before or inside a glyph. Only an ENDFONT
+            # line ends a font (1.3.0, audit 2026-10-30, B1): read on from
+            # BG_NEXT, or the font is cut short.
+            if (_kashi_src_more(s) == 0) { return _kashi_src_fail(s); }
+            end = _kashi_src_lines(s);
+            kind = BG_KIND_SKIP;
+        }
+        else {
+            if (rc != KASHI_BDF_OK) { return _kashi_src_fail(s); }
+        }
+        if (kind == BG_KIND_OK) {
+            if (w >= count) { return _kashi_src_fail(s); }
+            if (w >= room) {
+                room = room * 8;
+                if (room > count) { room = count; }
+                owned = _kashi_grown(owned, w * charsize, room * charsize);
+                if (owned == 0) { return _kashi_src_fail(s); }
+                umap = _kashi_grown(umap, w * 16, room * 16);
+                if (umap == 0) { return _kashi_src_fail(s); }
+                if (load64(&met + _KASHI_MET_ADVS) != 0) {
+                    var advs = _kashi_grown(load64(&met + _KASHI_MET_ADVS), w, room);
+                    if (advs == 0) { return _kashi_src_fail(s); }
+                    store64(&met + _KASHI_MET_ADVS, advs);
                 }
+                memcpy(owned + w * charsize, &scratch, charsize);
             }
+            store64(umap + w * 16 + 0, load64(&gout + BG_CP));
+            store64(umap + w * 16 + 8, w);
+            if (_kashi_met_advance(&met, w, load64(&adv), width, room) == 0) { return _kashi_src_fail(s); }
+            w = w + 1;
         }
     }
-    if (err == 1) { return 0 - KASHI_EFORMAT; }
-    if (w == 0) { return 0 - KASHI_EFORMAT; }
+    if (w == 0 || load64(s + _KASHI_SRC_ERR) == 1) { return _kashi_src_fail(s); }
 
+    memset(&maps, 0, 40);
     store64(&maps + 0, umap);
     store64(&maps + 8, _kashi_pairs_finish(umap, w));
-    store64(&maps + 16, 0);
-    store64(&maps + 24, 0);
-    store64(&maps + 32, 0);
-    return _kashi_rt_register(width, height, w, charsize, owned, &maps);
+    return _kashi_rt_register(width, height, w, charsize, owned, &maps, &met);
 }
 
 # Load a BDF font from a file path: a regular file of at most
@@ -859,60 +1285,191 @@ fn kashi_load_bdf_file(path) {
 # order, then walk the BDF_ENCODINGS range to build the codepoint→glyph
 # map. Returns font_id (>= KASHI_RT_FONT_BASE) or `0 - <KashiResult>`.
 
-fn _kashi_pcf_to_result(rc) {
-    if (rc == KASHI_PCF_OK) { return KASHI_OK; }
-    if (rc == KASHI_PCF_EINVAL) { return KASHI_EINVAL; }
-    return KASHI_EFORMAT;
-}
-
 fn kashi_load_pcf(buf, len) {
     if (buf == 0) { return 0 - KASHI_EINVAL; }
     if (len < 0) { return 0 - KASHI_EINVAL; }
+    var s[80];
+    _kashi_src_buffer(&s, buf, len);
+    return _kashi_load_pcf_src(&s);
+}
 
-    var hdr[56];
+# Read the BDF_ENCODINGS table `ent` ({format, size, offset}) of `s`: its
+# range into `ctx`. Returns the base that turns the offsets in `ctx` into
+# addresses, or 0. Internal.
+fn _kashi_pcf_encodings(s, ent, ctx) {
+    var fmt = load64(ent + 0);
+    var size = load64(ent + 8);
+    var off = load64(ent + 16);
+    var q = _kashi_src_at(s, off, 14);
+    if (q == 0) { return 0; }
+    var n = load64(ctx + PCF_CTX_GLYPH_COUNT);
+    if (_kashi_pcf_parse_encodings(q - off, off + size, off, size, fmt, n, ctx) != KASHI_PCF_OK) { return 0; }
+    var cells = load64(ctx + PCF_CTX_MAX_B1) - load64(ctx + PCF_CTX_MIN_B1) + 1;
+    cells = cells * (load64(ctx + PCF_CTX_MAX_B2) - load64(ctx + PCF_CTX_MIN_B2) + 1);
+    q = _kashi_src_keep(s, load64(ctx + PCF_CTX_ENC_DATA), cells * 2);
+    if (q == 0) { return 0; }
+    return q - load64(ctx + PCF_CTX_ENC_DATA);
+}
+
+# Load the PCF that source `s` gives: a whole buffer or a stream, with the
+# same font for both. A PCF is a directory of tables. A buffer may have them
+# anywhere; a stream only goes forward, so there METRICS, BITMAPS and
+# BDF_ENCODINGS have to come in this order, and the glyphs' rows in glyph
+# order, as bdftopcf writes them. Internal.
+fn _kashi_load_pcf_src(s) {
+    var q = _kashi_src_at(s, 0, KASHI_PCF_HDR);
+    if (q == 0) { return _kashi_src_fail(s); }
+    var tables = _kashi_pcf_tables(q);
+    if (tables == 0) { return _kashi_src_fail(s); }
+    var toc_end = KASHI_PCF_HDR + tables * KASHI_PCF_TOC_STRIDE;
+    q = _kashi_src_at(s, 0, toc_end);
+    if (q == 0) { return _kashi_src_fail(s); }
+    # 0.8.0 audit F8: reject TOCs with duplicate type entries.
+    if (_kashi_pcf_has_dup_tables(q, tables) == 1) { return _kashi_src_fail(s); }
+    var met_t[24];
+    var bmp_t[24];
+    var enc_t[24];
+    var acc_t[24];
+    if (_kashi_pcf_find_table(q, toc_end, tables, PCF_TYPE_METRICS, &met_t) == 0) { return _kashi_src_fail(s); }
+    if (_kashi_pcf_find_table(q, toc_end, tables, PCF_TYPE_BITMAPS, &bmp_t) == 0) { return _kashi_src_fail(s); }
+    if (_kashi_pcf_find_table(q, toc_end, tables, PCF_TYPE_BDF_ENCODINGS, &enc_t) == 0) { return _kashi_src_fail(s); }
+    _kashi_pcf_find_table(q, toc_end, tables, PCF_TYPE_ACCELERATORS, &acc_t);
+    var whole = 0;
+    if (load64(s + _KASHI_SRC_FN) == 0) { whole = 1; }
+    # Every table lies inside the file whole. A stream finds out at the end.
+    var last = load64(&met_t + 8) + load64(&met_t + 16);
+    if (load64(&bmp_t + 8) + load64(&bmp_t + 16) > last) { last = load64(&bmp_t + 8) + load64(&bmp_t + 16); }
+    if (load64(&enc_t + 8) + load64(&enc_t + 16) > last) { last = load64(&enc_t + 8) + load64(&enc_t + 16); }
+    if (whole == 1) {
+        if (last > load64(s + _KASHI_SRC_END)) { return _kashi_src_fail(s); }
+    }
+
+    # ACCELERATORS states the line's ascent and descent. It is optional, and
+    # read only where a stream passes it too, between the directory and
+    # METRICS, so that a buffer and a stream give the same font.
+    var m_fmt = load64(&met_t + 0);
+    var m_size = load64(&met_t + 8);
+    var m_off = load64(&met_t + 16);
+    var vline[16];
+    store64(&vline + 0, 0 - 1);
+    store64(&vline + 8, 0 - 1);
+    var a_fmt = load64(&acc_t + 0);
+    var a_off = load64(&acc_t + 16);
+    if (a_off >= toc_end && load64(&acc_t + 8) >= 20 && a_off + load64(&acc_t + 8) <= m_off) {
+        q = _kashi_src_at(s, a_off, 20);
+        if (q == 0) { return _kashi_src_fail(s); }
+        if (_kashi_pcf_load32(q, 0, 0) == a_fmt) {
+            var a_be = (a_fmt & PCF_FMT_BYTE_ORDER) >> 2;
+            store64(&vline + 0, _kashi_pcf_load32(q, 12, a_be));
+            store64(&vline + 8, _kashi_pcf_load32(q, 16, a_be));
+        }
+    }
+
+    # METRICS: every glyph's box and advance, and the cell around them all.
+    if (m_size < 8) { return _kashi_src_fail(s); }
+    q = _kashi_src_at(s, m_off, 8);
+    if (q == 0) { return _kashi_src_fail(s); }
+    var head[24];
+    if (_kashi_pcf_metrics_head(q, m_size, m_fmt, &head) != KASHI_PCF_OK) { return _kashi_src_fail(s); }
+    var count = load64(&head + 0);
+    var rec = load64(&head + 8);
+    var recs = _kashi_src_keep(s, m_off + load64(&head + 16), count * rec);
+    if (recs == 0) { return _kashi_src_fail(s); }
+    # Most fonts give every glyph the same record: then the first stands for
+    # all, here and below.
+    var cell[40];
+    var alike = _kashi_pcf_alike(recs, rec, count);
+    var boxes = count;
+    if (alike == 1) { boxes = 1; }
+    if (_kashi_pcf_cell(recs, m_fmt, rec, boxes, &cell) == 0) { return _kashi_src_fail(s); }
+    var width = load64(&cell + _PCF_M_RIGHT) - load64(&cell + _PCF_M_LEFT);
+    var height = load64(&cell + _PCF_M_ASCENT) + load64(&cell + _PCF_M_DESCENT);
+    var stride = (width + 7) / 8;
+    var charsize = height * stride;
+
+    # BITMAPS: where each glyph's rows are.
+    var b_fmt = load64(&bmp_t + 0);
+    var b_size = load64(&bmp_t + 8);
+    var b_off = load64(&bmp_t + 16);
     var ctx[144];
-    var maps[40];
-    var rc = kashi_pcf_parse_header(buf, len, &hdr, &ctx);
-    if (rc != KASHI_PCF_OK) { return 0 - _kashi_pcf_to_result(rc); }
-
-    var width = load64(&hdr + PCF_PH_WIDTH);
-    var height = load64(&hdr + PCF_PH_HEIGHT);
-    var count = load64(&hdr + PCF_PH_COUNT);
-    var charsize = load64(&hdr + PCF_PH_CHARSIZE);
+    memset(&ctx, 0, 144);
+    store64(&ctx + PCF_CTX_GLYPH_COUNT, count);
+    store64(&ctx + PCF_CTX_WIDTH, width);
+    store64(&ctx + PCF_CTX_HEIGHT, height);
+    if (b_size < 8) { return _kashi_src_fail(s); }
+    q = _kashi_src_at(s, b_off, 8);
+    if (q == 0) { return _kashi_src_fail(s); }
+    if (_kashi_pcf_parse_bitmaps(q - b_off, b_off + b_size, b_off, b_size, b_fmt, count, &ctx) != KASHI_PCF_OK) {
+        return _kashi_src_fail(s);
+    }
+    var offs = _kashi_src_keep(s, load64(&ctx + PCF_CTX_BMP_OFFS), count * 4);
+    if (offs == 0) { return _kashi_src_fail(s); }
 
     # 1.3.1: what can still be wrong with the font is checked before the
-    # first allocation, because the bump heap never gives a block back: an
-    # encodings table that maps nothing, or a glyph outside the bitmap data.
-    # The map is sized to the cells that map a glyph, not to the encoded
-    # rectangle (1 MiB for any font from U+0020 to U+FFFD).
-    var mapped = _kashi_pcf_enc_walk(buf, &ctx, 0, 0);
-    if (mapped == 0) { return 0 - KASHI_EFORMAT; }
-    if (_kashi_pcf_glyphs_fit(buf, &ctx) == 0) { return 0 - KASHI_EFORMAT; }
+    # first allocation, because the bump heap never gives a block back: a
+    # glyph outside the bitmap data, or an encodings table that maps nothing
+    # (a stream comes to that table last). The map is sized to the cells that
+    # map a glyph, not to the encoded rectangle (1 MiB for any font from
+    # U+0020 to U+FFFD).
+    if (_kashi_pcf_glyphs_fit(offs, &ctx, b_fmt, recs, m_fmt, rec, alike) == 0) { return _kashi_src_fail(s); }
+    var enc = 0;
+    var mapped = 0;
+    if (whole == 1) {
+        enc = _kashi_pcf_encodings(s, &enc_t, &ctx);
+        if (enc == 0) { return _kashi_src_fail(s); }
+        mapped = _kashi_pcf_enc_walk(enc, &ctx, 0, 0);
+        if (mapped == 0) { return _kashi_src_fail(s); }
+    }
 
     # Decode every glyph in source order. The runtime store mirrors the
     # PCF's glyph index space; the map holds those same indices (several
     # codepoints can name one glyph).
     var owned = alloc(count * charsize);
-    if (owned == 0) { return 0 - KASHI_EFORMAT; }
-    var umap = alloc(mapped * 16);
-    if (umap == 0) { return 0 - KASHI_EFORMAT; }
+    if (owned == 0) { return _kashi_src_fail(s); }
+    var met[48];
+    _kashi_met_init(&met, load64(&cell + _PCF_M_LEFT), 0 - load64(&cell + _PCF_M_DESCENT), height, &vline);
+    var m[40];
+    var size = 0;
     var g = 0;
     while (g < count) {
-        var grc = kashi_pcf_decode_glyph(buf, &ctx, g, owned + g * charsize, charsize);
-        if (grc != KASHI_PCF_OK) { return 0 - KASHI_EFORMAT; }
+        if (g == 0 || alike == 0) {
+            _kashi_pcf_metric(recs + g * rec, m_fmt, &m);
+            size = _kashi_pcf_glyph_bytes(&m, b_fmt);
+            # A buffer's records are the caller's own: they can have changed
+            # since _kashi_pcf_cell read them (a mapped file).
+            if (size != 0 && _kashi_pcf_inside(&m, &cell) == 0) { return _kashi_src_fail(s); }
+        }
+        if (size > 0) {
+            var goff = _kashi_pcf_load32(offs, g * 4, load64(&ctx + PCF_CTX_BMP_BE));
+            q = _kashi_src_at(s, load64(&ctx + PCF_CTX_BMP_DATA) + goff, size);
+            if (q == 0) { return _kashi_src_fail(s); }
+            _kashi_pcf_place(q, &ctx, b_fmt, &m, &cell, stride, owned + g * charsize);
+        }
+        else { memset(owned + g * charsize, 0, charsize); }
+        if (_kashi_met_advance(&met, g, load64(&m + _PCF_M_ADVANCE), width, count) == 0) { return _kashi_src_fail(s); }
         g = g + 1;
     }
-    if (_kashi_pcf_enc_walk(buf, &ctx, umap, mapped) != mapped) { return 0 - KASHI_EFORMAT; }
+
+    if (whole == 0) {
+        enc = _kashi_pcf_encodings(s, &enc_t, &ctx);
+        if (enc == 0) { return _kashi_src_fail(s); }
+        if (_kashi_src_at(s, last - 1, 1) == 0) { return _kashi_src_fail(s); }
+        if (load64(s + _KASHI_SRC_ERR) == 1) { return 0 - KASHI_EINVAL; }
+        mapped = _kashi_pcf_enc_walk(enc, &ctx, 0, 0);
+        if (mapped == 0) { return _kashi_src_fail(s); }
+    }
+    var umap = alloc(mapped * 16);
+    if (umap == 0) { return _kashi_src_fail(s); }
+    if (_kashi_pcf_enc_walk(enc, &ctx, umap, mapped) != mapped) { return _kashi_src_fail(s); }
 
     # The walk visits codepoints in ascending order, so the pairs arrive
     # sorted; finishing them is linear here and keeps one rule for every map
     # (ADR 0012).
+    var maps[40];
+    memset(&maps, 0, 40);
     store64(&maps + 0, umap);
     store64(&maps + 8, _kashi_pairs_finish(umap, mapped));
-    store64(&maps + 16, 0);
-    store64(&maps + 24, 0);
-    store64(&maps + 32, 0);
-    return _kashi_rt_register(width, height, count, charsize, owned, &maps);
+    return _kashi_rt_register(width, height, count, charsize, owned, &maps, &met);
 }
 
 # Load a PCF font from a file path: a regular file of at most
@@ -934,8 +1491,8 @@ fn kashi_load_pcf_file(path) {
 #   * Binary — raw PSF1 (LE-u16) or PSF2 (UTF-8) Unicode-table bytes, as
 #     they follow the glyph data in a PSF that carries a table.
 #   * Text — the kbd tools' format (psfaddtable, psfgettable): one line per
-#     glyph, "0x<hex_idx>  U+<hex_cp> [U+<hex_cp> ...]   # comment". Their
-#     comma-joined sequences and glyph ranges are not read (ADR 0010).
+#     glyph, "0x<hex_idx>  U+<hex_cp> [U+<hex_cp> ...]   # comment", and
+#     since 1.5.0 their comma-joined sequences and glyph ranges.
 #
 # Replace semantics: a successful attach overwrites the record's umap/seqs
 # (the previous allocations leak-conceptually; the bump allocator reclaims
@@ -1027,6 +1584,81 @@ fn _kashi_tab_hex(buf, pos, end, out) {
     store64(out + 0, n);
     store64(out + 8, pos);
     return 1;
+}
+
+# 1 when the byte at pos is `c` and before end. Internal.
+fn _kashi_tab_at(buf, pos, end, c) {
+    if (pos >= end) { return 0; }
+    if (load8(buf + pos) != c) { return 0; }
+    return 1;
+}
+
+# Parse a glyph index, "0x<hex>" or "0X<hex>", at pos: its value at out + 0.
+# Returns the position after it (never 0), or 0 when there is none. Internal.
+fn _kashi_tab_index(buf, pos, end, out) {
+    if (_kashi_tab_pfx2(buf, pos, end, 0x30, 0x78) == 0) {
+        if (_kashi_tab_pfx2(buf, pos, end, 0x30, 0x58) == 0) { return 0; }
+    }
+    if (_kashi_tab_hex(buf, pos + 2, end, out) == 0) { return 0; }
+    return load64(out + 8);
+}
+
+# Parse "U+<hex>" at pos, a Unicode scalar: nothing past U+10FFFF, no
+# surrogate (audit 2026-10-30, L9). Value and return as _kashi_tab_index.
+# Internal.
+fn _kashi_tab_cp(buf, pos, end, out) {
+    if (_kashi_tab_pfx2(buf, pos, end, 0x55, 0x2B) == 0) { return 0; }
+    if (_kashi_tab_hex(buf, pos + 2, end, out) == 0) { return 0; }
+    var cp = load64(out + 0);
+    if (cp > 0x10FFFF) { return 0; }
+    if (cp >= 0xD800) {
+        if (cp <= 0xDFFF) { return 0; }
+    }
+    return load64(out + 8);
+}
+
+# Parse the rest of a range line, from after the '-' that follows glyph index
+# `first`: the last index, then "idem" or "U+<cp>-U+<cp>", then only blanks
+# or a comment. Writes the first glyph's codepoint at out + 0 and the last
+# index at out + 8. Returns `end`, or 0 when the line is malformed: a range
+# that runs backwards, codepoints of another length, or a codepoint that is
+# not a Unicode scalar anywhere in it. Internal.
+fn _kashi_tab_range(buf, pos, end, first, out) {
+    var num[16];
+    pos = _kashi_tab_index(buf, _kashi_tab_ws(buf, pos, end), end, &num);
+    if (pos == 0) { return 0; }
+    var last = load64(&num + 0);
+    if (last < first) { return 0; }
+    pos = _kashi_tab_ws(buf, pos, end);
+    var lo = first;
+    var hi = last;
+    var idem = 0;
+    if (_kashi_tab_pfx2(buf, pos, end, 0x69, 0x64) == 1) {
+        if (_kashi_tab_pfx2(buf, pos + 2, end, 0x65, 0x6D) == 1) { idem = 1; }
+    }
+    if (idem == 1) { pos = pos + 4; }
+    else {
+        pos = _kashi_tab_cp(buf, pos, end, &num);
+        if (pos == 0) { return 0; }
+        lo = load64(&num + 0);
+        pos = _kashi_tab_ws(buf, pos, end);
+        if (_kashi_tab_at(buf, pos, end, 0x2D) == 0) { return 0; }
+        pos = _kashi_tab_cp(buf, _kashi_tab_ws(buf, pos + 1, end), end, &num);
+        if (pos == 0) { return 0; }
+        hi = load64(&num + 0);
+        if (hi - lo != last - first) { return 0; }
+    }
+    if (hi > 0x10FFFF) { return 0; }
+    if (hi >= 0xD800) {
+        if (lo <= 0xDFFF) { return 0; }
+    }
+    pos = _kashi_tab_ws(buf, pos, end);
+    if (pos < end) {
+        if (load8(buf + pos) != 0x23) { return 0; }
+    }
+    store64(out + 0, lo);
+    store64(out + 8, last);
+    return end;
 }
 
 # Attach a table to a runtime font: `kind` 1 / 2 = PSF1 / PSF2 binary, 0 =
@@ -1215,6 +1847,87 @@ fn kashi_rt_font_stride(font_id) {
     var rec = _kashi_rt_get(font_id);
     if (rec == 0) { return 0; }
     return load64(rec + _KASHI_RT_STRIDE);
+}
+
+# --- Laying out text (1.5.0; ADR 0014) ---
+#
+# Every glyph of a font has the same cell, but the glyphs need not fill it,
+# and the text need not step by its width. For any font id:
+#
+#   draw the cell at (pen_x - kashi_font_origin_x(id), base_y - kashi_font_baseline(id))
+#   pen_x  += kashi_font_advance(id, cp)
+#   base_y += kashi_font_ascent(id) + kashi_font_descent(id)      per line
+#
+# Set the pixels of the 1 bits and leave those of the 0 bits alone: cells
+# overlap. Clip on every side: a cell can start above the line and left of the
+# pen. The cell's size is kashi_font_width / _height / _stride for a built-in
+# and kashi_rt_font_width / _height / _stride for a runtime font.
+#
+# For the built-ins, PSF fonts and registered fonts that is the plain grid of
+# cells: origin 0, advance = width, ascent + descent = height.
+
+# How far the pen moves for glyph `idx` of a runtime font, 0..255 pixels. 0
+# for an unknown font or index; a combining mark can have 0 too, so check
+# before dividing by an advance or looping until it fills a line.
+fn kashi_rt_glyph_advance(font_id, idx) {
+    var rec = _kashi_rt_get(font_id);
+    if (rec == 0) { return 0; }
+    if (idx < 0) { return 0; }
+    if (idx >= load64(rec + _KASHI_RT_COUNT)) { return 0; }
+    var advs = load64(rec + _KASHI_RT_MET + _KASHI_MET_ADVS);
+    if (advs == 0) { return load64(rec + _KASHI_RT_MET + _KASHI_MET_ADVANCE); }
+    return load8(advs + idx);
+}
+
+# The same for ANY font, addressed by Unicode codepoint as kashi_font_ptr is:
+# 0 for an unknown font or an unmapped codepoint, even a space (kashi_font_ptr
+# is 0 only for these, so it tells them from a real 0). A built-in's is its
+# width.
+fn kashi_font_advance(font_id, cp) {
+    if (font_id < KASHI_RT_FONT_BASE) {
+        if (kashi_cp437_from_unicode(cp) < KASHI_GLYPH_FIRST) { return 0; }
+        return kashi_font_width(font_id);
+    }
+    var rec = _kashi_rt_get(font_id);
+    if (rec == 0) { return 0; }
+    return kashi_rt_glyph_advance(font_id, _kashi_rt_cp_to_glyph(rec, cp));
+}
+
+# Field `f` of a font's metrics block; `vga` / `cga` for the built-ins 16 / 8
+# rows high. 0 for an unknown font. Internal.
+fn _kashi_font_met(font_id, f, vga, cga) {
+    if (font_id == KASHI_FONT_VGA_8X16) { return vga; }
+    if (font_id == KASHI_FONT_CGA_8X8) { return cga; }
+    if (font_id == KASHI_FONT_VGA_9X16) { return vga; }
+    var rec = _kashi_rt_get(font_id);
+    if (rec == 0) { return 0; }
+    return load64(rec + _KASHI_RT_MET + f);
+}
+
+# The cell column the pen is on: a glyph may start that many columns left of
+# it. Negative if every cell starts right of the pen.
+fn kashi_font_origin_x(font_id) {
+    return _kashi_font_met(font_id, _KASHI_MET_ORIGIN, 0, 0);
+}
+
+# How many of the cell's rows are above the baseline. A font that does not
+# say (PSF, kashi_register_font) stands on the cell's bottom edge; a later
+# version may find a better place for its baseline, and move its ascent and
+# descent with it, but their sum stays the cell's height.
+fn kashi_font_baseline(font_id) {
+    return _kashi_font_met(font_id, _KASHI_MET_BASELINE, 12, 7);
+}
+
+# How far a line of text reaches above the baseline, and below it. Their sum
+# is the line height, at least 1 for a known font. The cell need not fit the
+# line: it starts above it if the baseline is more than the ascent, and ends
+# below it if the rows under the baseline are more than the descent.
+fn kashi_font_ascent(font_id) {
+    return _kashi_font_met(font_id, _KASHI_MET_ASCENT, 12, 7);
+}
+
+fn kashi_font_descent(font_id) {
+    return _kashi_font_met(font_id, _KASHI_MET_DESCENT, 4, 1);
 }
 
 # PSF ligature lookup: given a sequence of `len` codepoints (each a u64 at
